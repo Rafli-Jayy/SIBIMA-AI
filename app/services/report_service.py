@@ -8,6 +8,7 @@ from pathlib import Path
 import psycopg
 
 from app import session
+from app.services.session_access import require_active
 from app.config import BASE_DIR
 from app.repositories import log_repo, report_repo, user_repo
 from app.utils.csv_safety import nilai_csv_aman
@@ -69,13 +70,7 @@ LAPORAN = {
 
 
 def _admin_aktif() -> dict:
-    pengguna = session.get_user() or {}
-    if pengguna.get("role") != "admin" or type(pengguna.get("id")) is not int:
-        raise PermissionError("Fitur laporan hanya untuk admin aktif.")
-    admin = user_repo.cari_by_id(pengguna["id"])
-    if not admin or admin.get("role") != "admin" or admin.get("status") != "aktif":
-        raise PermissionError("Akun admin tidak aktif atau sesi tidak valid.")
-    return admin
+    return require_active('admin')
 
 
 def daftar_jenis_laporan() -> list[dict]:
@@ -141,6 +136,7 @@ def ekspor_csv(kode: str) -> Path:
 
 def ekspor_excel(kode: str) -> Path:
     """Ekspor XLSX dengan judul, format angka, filter, freeze pane, dan total pemasukan."""
+    admin, definisi, data = _siapkan_data_ekspor(kode)
     try:
         from openpyxl import Workbook
         from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -149,7 +145,6 @@ def ekspor_excel(kode: str) -> Path:
     except ImportError as exc:
         raise RuntimeError("Paket openpyxl belum terpasang. Jalankan: python -m pip install 'openpyxl>=3.1'.") from exc
 
-    admin, definisi, data = _siapkan_data_ekspor(kode)
     kolom = definisi["kolom"]
     jumlah_kolom = len(kolom)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")

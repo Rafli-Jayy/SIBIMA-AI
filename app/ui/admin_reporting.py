@@ -1,6 +1,8 @@
 """UI-006: reporting, announcements and audit log UI. The AI screen is untouched."""
 from __future__ import annotations
 
+from . import live_refresh as live
+
 from collections import Counter
 from datetime import date,datetime
 from decimal import Decimal
@@ -311,9 +313,17 @@ class ReportingController:
         changed={k for k,n in counts.items() if k in old and old[k]!=n}
         self.previous[kind]={**old,**counts}
         focus=self.focus.get(kind,menu[0][0])
-        action=await view.page(title,[*menu,('refresh','Muat ulang'),
-               ('back','Kembali ke dashboard' if kind=='root' else 'Kembali ke Laporan & Komunikasi')],
-               lambda w,b:dashboard_pages(data,kind,w,b,changed),default=focus)
+        current=counts
+        def build(fresh):
+            nonlocal current
+            metrics={k:len(v) for k,v in fresh.items() if isinstance(v,list)}
+            diff=changed if fresh is data else live.changed(current,metrics)
+            current=metrics
+            return [*menu,('refresh','Muat ulang'),
+               ('back','Kembali ke dashboard' if kind=='root' else 'Kembali ke Laporan & Komunikasi')],lambda w,b:dashboard_pages(fresh,kind,w,b,diff)
+        action,data=await live.page(view,title,data,build,
+            lambda:live.admin_read(self.is_admin,self._overview,kind),default=focus)
+        self.previous[kind]={**self.previous.get(kind,{}),**{k:v for k,v in current.items() if v is not None and v!='—'}}
         if action=='refresh':
             self.focus[kind]=getattr(view,'refresh_focus',None) or focus
         elif action not in (None,'back'):
@@ -460,8 +470,8 @@ class ReportingController:
             rows=await self._read(view,'Memuat pengumuman...',self.announcements,status=status,limit=500)
             if rows is None:
                 return
-            selected=await view.record_table('PENGUMUMAN AKTIF' if status=='aktif' else 'ARSIP PENGUMUMAN',
-                rows,key='id',renderer=announcement_row,initial=initial,
+            selected=await live.table(view,'PENGUMUMAN AKTIF' if status=='aktif' else 'ARSIP PENGUMUMAN',
+                rows,lambda:live.admin_read(self.is_admin,self.announcements,status=status,limit=500),key='id',renderer=announcement_row,initial=initial,
                 caption=('Notifikasi penerima' if status=='aktif' else 'Arsip permanen')+' · Maks. 500',
                 empty='Belum ada pengumuman aktif.' if status=='aktif' else 'Belum ada pengumuman yang diarsipkan.')
             if selected=='refresh':
@@ -528,7 +538,10 @@ class ReportingController:
                 caption='Pengguna: '+(filters['pengguna'] or 'semua')+' · Aksi: '+(filters['aksi'] or 'semua')
             if rows is None:
                 return
-            selected=await view.record_table('DAFTAR LOG AKTIVITAS',rows,key='id',renderer=log_row,
+            async def reload():
+                if filters is None:return await live.admin_read(self.is_admin,self.logs,limit=200)
+                return await live.admin_read(self.is_admin,self.filter_logs,**filters,limit=200)
+            selected=await live.table(view,'DAFTAR LOG AKTIVITAS',rows,reload,key='id',renderer=log_row,
                 caption=caption+' · Maks. 200',initial=initial,filter_action=True,empty='Tidak ada aktivitas yang cocok.')
             if selected=='refresh':
                 continue
@@ -561,5 +574,5 @@ def menu_laporan_komunikasi_admin(initial=None):
         return
     user=session.get_user() or {}
     controller=build_controller()
-    return ConfirmationWorkspace(user.get('nama_lengkap') or user.get('username') or 'Admin').run(
+    return ConfirmationWorkspace(user.get('nama_lengkap') or user.get('username') or 'Admin',protect_session=True).run(
         lambda view:controller.run(view,initial=initial))

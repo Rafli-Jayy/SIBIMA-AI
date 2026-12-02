@@ -1,17 +1,12 @@
 """Otorisasi admin untuk membaca log aktivitas."""
 
 from app import session
+from app.services.session_access import require_active
 from app.repositories import log_repo, user_repo
 
 
 def _admin_aktif() -> dict:
-    pengguna = session.get_user() or {}
-    if pengguna.get("role") != "admin" or type(pengguna.get("id")) is not int:
-        raise PermissionError("Log aktivitas hanya dapat dilihat admin aktif.")
-    admin = user_repo.cari_by_id(pengguna["id"])
-    if not admin or admin.get("role") != "admin" or admin.get("status") != "aktif":
-        raise PermissionError("Akun admin tidak aktif atau sesi tidak valid.")
-    return admin
+    return require_active('admin')
 
 
 def aktivitas_terbaru(limit: int = 100) -> list[dict]:

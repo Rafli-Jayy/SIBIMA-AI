@@ -1,5 +1,6 @@
 """UI-007E: student-only billing. Payment simulation and receipts use existing service."""
 from __future__ import annotations
+from .admin_confirmation import details_pages
 
 from datetime import date,datetime
 from decimal import Decimal,InvalidOperation
@@ -87,11 +88,11 @@ class BillingController(FeatureController):
         while True:
             invoices=await self.read(self.service.daftar_tagihan_saya)
             if invoices is None:return
-            action=await self.view.page('TAGIHAN & PEMBAYARAN',[
+            action,invoices=await self.live_page('TAGIHAN & PEMBAYARAN',invoices,lambda data:([
                 ('tagihan','Tagihan saya'),('bayar','Checkout simulasi'),('riwayat','Riwayat pembayaran'),
                 ('bukti_pdf','Unduh bukti pembayaran (PDF)'),('bukti_email','Kirim bukti ke email terdaftar'),
                 ('refresh','Muat ulang'),('back','Kembali ke dashboard')],
-                lambda w,b:billing_pages(invoices,w,b),default=focus)
+                lambda w,b:billing_pages(data,w,b)),lambda:self.read(self.service.daftar_tagihan_saya),default=focus)
             if action in (None,'back'):return
             if action=='refresh':continue
             focus=action
@@ -102,7 +103,9 @@ class BillingController(FeatureController):
 
     async def invoices(self):
         async def load():return await self.read(self.service.daftar_tagihan_saya)
-        async def detail(r):await self.details('DETAIL TAGIHAN',invoice_sections(r))
+        async def detail(r):
+            await self.record_detail('DETAIL TAGIHAN',r,load,'invoice_id',
+                lambda row,w,b:details_pages(invoice_sections(row),w,b,full=True,paired=True))
         await self.browse('TAGIHAN SAYA',load,INVOICES,detail,key='invoice_id',
                           empty='Belum ada tagihan untuk akun ini.')
 
@@ -133,7 +136,9 @@ class BillingController(FeatureController):
 
     async def history(self):
         async def load():return await self.read(self.service.riwayat_pembayaran_saya)
-        async def detail(r):await self.details('DETAIL PEMBAYARAN',payment_sections(r))
+        async def detail(r):
+            await self.record_detail('DETAIL PEMBAYARAN',r,load,'payment_id',
+                lambda row,w,b:details_pages(payment_sections(row),w,b,full=True,paired=True))
         await self.browse('RIWAYAT PEMBAYARAN',load,PAYMENTS,detail,key='payment_id',
                           empty='Belum ada riwayat pembayaran.')
 

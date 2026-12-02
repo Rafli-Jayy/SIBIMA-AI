@@ -1,7 +1,11 @@
 """UI-003A: satu workspace konfirmasi Admin; service lama tetap pemilik keputusan."""
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal, InvalidOperation
+from . import live_refresh as live
+from app import realtime, session
+from .session_gate import SessionGate
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.layout import Dimension, HSplit, Window
 from prompt_toolkit.layout.containers import WindowAlign
@@ -62,7 +66,7 @@ def wrap(value,width):
     return rows or ['—']
 
 
-def empty_state_rows(width,budget,caption,message,*,filter_action=False):
+def empty_state_rows(width,budget,caption,message,*,filter_action=False,unavailable=False):
     """Top-aligned, centered card shared by every empty Admin record table.
 
     Keep the contextual message readable and the existing keyboard actions
@@ -74,14 +78,20 @@ def empty_state_rows(width,budget,caption,message,*,filter_action=False):
     def centered(text,tone='muted'):
         return [line(t,cw-2,tone,'center')
                 for t in bounded_lines(text,inner,2).splitlines()]
-    body=centered(message,'title')+centered('0 data · '+caption)
-    hint='Ubah filter atau muat ulang.' if filter_action else 'Muat ulang untuk memeriksa data terbaru.'
-    card=dashboard_card('BELUM ADA DATA',[[],*body,[],*centered(hint)],cw)
+    heading='DATA TIDAK TERSEDIA' if unavailable else 'BELUM ADA DATA'
+    tone='warning' if unavailable else 'rule'
+    body=centered(message,'warning' if unavailable else 'title')
+    if unavailable:
+        body+=centered('Coba lagi dengan R, atau kembali.')
+    else:
+        body+=centered('0 data · '+caption)
+    hint='Periksa akses atau koneksi.' if unavailable else 'Ubah filter atau muat ulang.' if filter_action else 'Muat ulang untuk memeriksa data terbaru.'
+    card=dashboard_card(heading,[[],*body,[],*centered(hint)],cw,tone=tone)
     # At short heights preserve the message before optional details.
     if len(card)>budget:
-        card=dashboard_card('BELUM ADA DATA',body,cw)
+        card=dashboard_card(heading,body,cw,tone=tone)
     if len(card)>budget:
-        card=dashboard_card('BELUM ADA DATA',centered(message,'title')[:max(0,budget-3)],cw)
+        card=dashboard_card(heading,centered(message,'title')[:max(0,budget-3)],cw,tone=tone)
     if len(card)>budget or cw<8 or budget<4:
         card=[line(t,width,'title','center')
               for t in bounded_lines(message,width,min(2,budget)).splitlines()][:budget]
@@ -209,7 +219,12 @@ def table_row(kind,width,item=None,selected=False):
 
 class ConfirmationWorkspace(AuthWorkspace):
     """Reuse the approved SIRASA auth form, but keep the Admin 100-col header."""
-    def __init__(self,nama,**kwargs):
+    session_role='admin'
+
+    def __init__(self,nama,*,protect_session=False,allow_pending_student=False,**kwargs):
+        self._protect_session=protect_session
+        self._allow_pending_student=allow_pending_student
+        self._session_gate=None
         self.nama=clean(nama) or 'Admin'
         self.page_index=0
         self.table_active=False
@@ -221,18 +236,28 @@ class ConfirmationWorkspace(AuthWorkspace):
         self.table_renderer=None
         self.page_renderer=None
         self.refresh_focus=None
+        self.live_status=None
+        self.live_reselect=False
+        self.live_wake=None
+        self.realtime=None
+        self.live_discard=False
         super().__init__(**kwargs)
 
         # Refresh only on list pages or dashboards with an explicit refresh action.
         # Never trigger from a form, decision confirmation, or result page.
         refreshable=Condition(lambda: self.mode=='menu' and
-            (self.table_active or (self.page_active and any(k=='refresh' for k,_ in self.choices))))
+            (self.table_active or (self.page_active and (self.live_wake is not None or any(k=='refresh' for k,_ in self.choices)))))
         @self.app.key_bindings.add('r',filter=refreshable)
         @self.app.key_bindings.add('R',filter=refreshable)
         def refresh(event):
             if self.page_active and not self.table_active:
                 self.refresh_focus=self.choices[self.index][0]
-            self.finish('refresh')
+            if self.live_wake is not None:
+                # R means read again in-place. Enter on an explicit refresh
+                # menu item still invokes the controller's original action.
+                self.live_wake.set()
+            else:
+                self.finish('refresh')
 
         @self.app.key_bindings.add('f',filter=Condition(lambda: self.table_active and self.table_filter and self.mode=='menu'))
         @self.app.key_bindings.add('F',filter=Condition(lambda: self.table_active and self.table_filter and self.mode=='menu'))
@@ -272,6 +297,11 @@ class ConfirmationWorkspace(AuthWorkspace):
                 ('class:rule','─'*width+'\n'),('class:title',clip(self.title,width))]
 
     def _footer(self):
+        if self.mode=='menu' and self.live_status:
+            hint=live.footer_hint(self.live_status,self._admin_width(),
+                filter_action=self.table_active and self.table_filter,reselect=self.live_reselect)
+            return [('class:warning' if self.live_status.startswith('Data ') or self.live_reselect
+                     else 'class:muted',hint)]
         if self.mode=='menu' and self.table_active:
             if not self.table_data:
                 hint=('F Filter · R Muat ulang · Enter/Esc Kembali' if self.table_filter
@@ -289,6 +319,222 @@ class ConfirmationWorkspace(AuthWorkspace):
             refresh=' · R Muat ulang' if any(k=='refresh' for k,_ in self.choices) else ''
             return [('class:muted',clip(prefix+'↑ ↓ Pilih · Enter'+refresh+' · Esc Kembali',self._admin_width()))]
         return super()._footer()
+
+    def finish(self,value):
+        if value=='refresh' and self.live_wake is not None and (self.table_active or not any(k=='refresh' for k,_ in self.choices)):
+            self.live_wake.set()
+            return
+        if self.live_discard and value not in (None,'back','logout','refresh','filter'):
+            return
+        if self.mode=='menu' and self.table_active and self.live_reselect and value not in (None,'back','refresh','filter'):
+            self.live_reselect=False
+            self.app.invalidate()
+            return
+        super().finish(value)
+
+    def _end_session(self,exc):
+        # Quit the protected alternate screen, not just the current submenu.
+        # The login controller will show the role-neutral session notice.
+        if self.app.is_running and not self.app.is_done:
+            self.app.exit(exception=exc)
+
+    def _abort_session(self,exc):
+        self._end_session(exc)
+        # Broad service error handlers must not convert this into an ordinary
+        # empty/result card and continue a revoked controller.
+        raise asyncio.CancelledError() from None
+
+    async def _guard_result(self,result):
+        if self._session_gate is not None and result!='logout':
+            try:
+                await self._session_gate.verify()
+            except session.SessionError as exc:
+                self._abort_session(exc)
+        return result
+
+    async def busy(self,title,fn,*args):
+        guard=self._session_gate
+        if guard is None:
+            return await super().busy(title,fn,*args)
+        def checked_work():
+            guard.check()
+            try:
+                return fn(*args)
+            finally:
+                # Do not cancel an in-flight write or retry it. Recheck the
+                # account only after the original operation has completed.
+                guard.check()
+        try:
+            return await super().busy(title,checked_work)
+        except session.SessionError as exc:
+            self._abort_session(exc)
+
+    async def form(self,*args,**kwargs):
+        return await self._guard_result(await super().form(*args,**kwargs))
+
+    async def menu(self,*args,**kwargs):
+        return await self._guard_result(await super().menu(*args,**kwargs))
+
+    def run(self,controller):
+        async def scoped(view):
+            tasks=[]
+            if self._protect_session:
+                self._session_gate=SessionGate(self.session_role,
+                    allow_pending_student=self._allow_pending_student)
+                # Initial verification happens before any controller loads data.
+                actual=await self._session_gate.verify()
+                if self._allow_pending_student and actual.get('status')=='aktif':
+                    self._session_gate=None
+                    return 'refresh'
+                def approved():
+                    # A pending student may continue after Admin approval,
+                    # even when ordinary data refresh has been disabled.
+                    if self.mode=='menu':
+                        super(ConfirmationWorkspace,self).finish('refresh')
+                        return True
+                    return False
+                tasks.append(asyncio.create_task(self._session_gate.watch(
+                    busy=lambda:self.mode=='busy',
+                    end=self._end_session,approved=approved)))
+            # One listener for visible data. Session watchdog is separate and
+            # continues on static pages/forms, including manual refresh mode.
+            self.realtime=realtime.ChangeSignal()
+            if live.enabled():
+                tasks.append(asyncio.create_task(realtime.listen_changes(self.realtime)))
+            try:
+                return await controller(view)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                if tasks:
+                    await asyncio.gather(*tasks,return_exceptions=True)
+                self.realtime=None
+                self._session_gate=None
+        return super().run(scoped)
+
+    def _refresh_event(self):
+        return self.realtime.wake if self.realtime is not None else asyncio.Event()
+
+    async def _watch(self,load,apply,discard):
+        # Always one task attached to the current page/table, never to the whole app.
+        self.live_status='Auto-refresh aktif'
+        self.app.invalidate()
+        def active():return self.mode=='menu' and (self.page_active or self.table_active)
+        def success(data):
+            apply(data)
+            self.live_discard=False
+            # Student/tutor aggregate reads can legitimately return partial
+            # data. Do not advertise that a failed component is fresh.
+            partial=(hasattr(data,'sync_ok') and
+                any(getattr(data,k,True) is None for k in ('stats','schedules','attendance','grades','unread')))
+            self.live_status='Data belum lengkap' if partial else live.status(self.realtime)
+            self.app.invalidate()
+        def failed(exc):
+            if isinstance(exc,session.SessionError) and self._session_gate is not None:
+                self._end_session(exc)
+                return
+            if isinstance(exc,live.AccessChanged):
+                super(ConfirmationWorkspace,self).finish(None)
+                return
+            if isinstance(exc,PermissionError) or isinstance(exc,live.Unavailable) and exc.discard:
+                discard()
+                self.live_discard=True
+                self.live_status='Data tidak tersedia · R/Esc'
+            else:
+                self.live_status='Data lama · koneksi tertunda'
+            self.app.invalidate()
+        async def checked_load():
+            guard=self._session_gate
+            if guard is not None and session.get_user() is not guard.user:
+                raise session.SessionRevoked()
+            token=live.EXPECTED_SESSION.set(guard.user if guard is not None else None)
+            try:
+                data=await load()
+                if guard is not None and session.get_user() is not guard.user:
+                    raise session.SessionRevoked()
+                return data
+            finally:
+                live.EXPECTED_SESSION.reset(token)
+        await live.poll(checked_load,success,failed,active,wake=self.live_wake)
+
+    async def live_page(self,title,initial,build,loader,*,default=None,stop_when=None):
+        latest=initial
+        choices,renderer=build(initial)
+        def apply(data):
+            nonlocal latest
+            if stop_when is not None and stop_when(data):
+                super(ConfirmationWorkspace,self).finish('refresh')
+                return
+            new_choices,new_renderer=build(data)
+            if not new_choices:raise live.Unavailable()
+            key=self.choices[self.index][0]
+            old=(self.choices,self.index,self.page_renderer,self.page_index)
+            self.choices=list(new_choices)
+            self.index=next((i for i,(k,_) in enumerate(self.choices) if k==key),
+                next((i for i,(k,_) in enumerate(self.choices) if k in ('back','logout','refresh')),0))
+            self.page_renderer=new_renderer
+            try:
+                self.page_index=min(self.page_index,len(self._page_rows())-1)
+            except Exception:
+                self.choices,self.index,self.page_renderer,self.page_index=old
+                raise
+            latest=data
+        def discard():
+            # Fail closed for denied reads (e.g. class access revoked); keep navigation out.
+            self.choices=[(k,l) for k,l in self.choices if k in ('back','logout','refresh')] or [('back','Kembali')]
+            self.index=0
+            self.page_index=0
+            self.page_renderer=lambda w,b:[empty_state_rows(w,b,'','Data tidak tersedia.',unavailable=True)]
+        self.live_wake=self._refresh_event()
+        task=asyncio.create_task(self._watch(loader,apply,discard))
+        try:
+            action=await self.page(title,choices,renderer,default=default)
+            return action,latest
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+            self.live_status=None
+            self.live_wake=None
+            self.live_discard=False
+
+    async def live_table(self,title,rows,loader,**kw):
+        key=kw['key']
+        # Invalid/duplicate IDs cannot be safely reselected; stay manual.
+        try:live.valid_rows(rows,key)
+        except (KeyError,TypeError,live.Unavailable):
+            return await self.record_table(title,rows,**kw)
+        empty=kw.get('empty','Tidak ada data.')
+        def apply(data):
+            data=list(live.valid_rows(data,key))
+            self.table_empty=empty
+            selected=self.choices[self.index][0]
+            old_index=self.index
+            choices=[(row[key],'') for row in data] or [('back','Kembali')]
+            new_index=next((i for i,(k,_) in enumerate(choices) if k==selected),None)
+            if new_index is None and data:
+                self.live_reselect=True
+            self.choices=choices
+            self.index=min(old_index,len(choices)-1) if new_index is None else new_index
+            # Update controller snapshot in the same event-loop callback before selection.
+            rows[:]=data
+            self.table_data=data
+        def discard():
+            self.table_data=[]
+            self.table_empty='Data tidak tersedia. Muat ulang atau kembali.'
+            rows[:]=[]
+            self.choices=[('back','Kembali')]
+            self.index=0
+        self.live_wake=self._refresh_event()
+        task=asyncio.create_task(self._watch(loader,apply,discard))
+        try:
+            return await self.record_table(title,rows,**kw)
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+            self.live_status=None
+            self.live_reselect=False
+            self.live_wake=None
+            self.live_discard=False
 
     def _remaining(self):
         return max(1,self.app.output.get_size().rows-self._header_height()-1)
@@ -316,6 +562,9 @@ class ConfirmationWorkspace(AuthWorkspace):
         if len(pages)>1 and self._budget()>=2:
             rows.extend([[]]*(h-len(rows)))
             rows.append(line(f'Info {i+1}/{len(pages)} · PgUp/PgDn',self._admin_width(),'muted','center'))
+        elif len(pages)>1 and self._budget()==1 and rows:
+            marker=clip(f'[{i+1}/{len(pages)}] ',self._admin_width())
+            rows=[[( 'class:muted',marker+clip(''.join(t for _,t in rows[0]),max(0,self._admin_width()-get_cwidth(marker))))]]
         return rows
 
     def _page_nav(self):
@@ -342,7 +591,7 @@ class ConfirmationWorkspace(AuthWorkspace):
             Window(height=Dimension(min=0,weight=1)),
         ])
         try:
-            return await self._prepare('menu',title,body,control)
+            return await self._guard_result(await self._prepare('menu',title,body,control))
         finally:
             self.page_active=False
 
@@ -353,7 +602,7 @@ class ConfirmationWorkspace(AuthWorkspace):
         width=self._admin_width()
         if not self.table_data:
             return empty_state_rows(width,self._remaining(),self.table_caption,
-                                    self.table_empty,filter_action=self.table_filter)
+                                    self.table_empty,filter_action=self.table_filter,unavailable=self.live_discard)
         n=len(self.table_data)
         capacity=self._table_capacity()
         start=max(0,min(self.index-capacity//2,n-capacity))
@@ -384,7 +633,7 @@ class ConfirmationWorkspace(AuthWorkspace):
                             always_hide_cursor=True),
                      Window(height=Dimension(min=0,weight=1))])
         try:
-            return await self._prepare('menu',title,body,control)
+            return await self._guard_result(await self._prepare('menu',title,body,control))
         finally:
             self.table_active=False
             self.table_filter=False
@@ -398,27 +647,34 @@ class ConfirmationWorkspace(AuthWorkspace):
             caption='Urutan terlama',empty='Tidak ada akun menunggu konfirmasi.' if kind=='akun' else 'Tidak ada pendaftaran menunggu konfirmasi.')
 
     async def result(self,title,message,kind='info'):
-        """Two-line notification + optional full service result, no lost warning."""
-        tone={'success':'success','error':'error'}.get(kind,'warning')
-        def preview(width,budget):
-            lower=message.lower()
-            partial=(kind=='success' and any(term in lower for term in ('email','pdf','dokumen'))
-                     and any(term in lower for term in ('gagal','belum','tidak','perlu diperiksa')))
-            if partial:
-                rows=[line('Keputusan tersimpan.',width,'success','center'),
-                      line('Email/PDF perlu diperiksa · Detail hasil',width,'warning','center')]
-            else:
-                parts=wrap(message,width)
-                rows=[line(t,width,tone,'center') for t in parts[:2]]
-                if len(parts)>2:
-                    rows[-1]=line(clip(parts[1],max(1,width-1))+'…',width,tone,'center')
-            return [rows[:budget]]
+        """Shared result card: service text, never an inferred business outcome."""
+        message=str(message)
+        tone={'success':'success','error':'error','warning':'warning','info':'muted'}.get(kind,'muted')
         while True:
-            action=await self.page(title,[('back','Lanjutkan'),('detail','Detail hasil')],preview,default='back')
+            action=await self.page(title,[('detail','Detail hasil'),('back','Lanjutkan')],
+                lambda w,b:result_pages(message,w,b,kind),default='back')
             if action!='detail':
                 return
             await self.page('DETAIL HASIL',[('back','Kembali')],
-                            lambda w,b:paginate_blocks([[line(t,w,tone)] for t in wrap(message,w)],b))
+                lambda w,b:paginate_blocks([[line(t,w,tone)] for t in wrap(message,w)],b))
+
+
+def result_pages(message,width,budget,kind='info'):
+    """Compact two-line status card, with the full message on its own page."""
+    budget=max(1,budget)
+    tone,heading={'success':('success','✓  BERHASIL'),'error':('error','✗  BELUM BERHASIL'),
+                  'warning':('warning','!  PERHATIAN')}.get(kind,('muted','INFORMASI'))
+    cw=min(width,64)
+    parts=bounded_lines(message,max(1,cw-4),2).splitlines() or ['—']
+    body=[line(t,cw-2,tone,'center') for t in parts]
+    if cw<8 or budget<4:
+        return [[line(t,width,tone,'center') for t in parts[:budget]]]
+    card=dashboard_card(heading,body,cw,tone='rule' if kind=='info' else tone)
+    if len(card)>budget:
+        return [[line(t,width,tone,'center') for t in parts[:budget]]]
+    left=(width-cw)//2
+    rows=[[('', ' '*left),*row,('', ' '*(width-cw-left))] for row in card]
+    return [([[]] if len(rows)<budget else [])+rows]
 
 
 class ConfirmationController:
@@ -447,11 +703,19 @@ class ConfirmationController:
             changed=changed_metrics(previous,snapshot)
             if snapshot.summary is not None:
                 previous=snapshot
-            action=await view.page('PUSAT KONFIRMASI',[
-                ('akun','Konfirmasi Akun ('+snapshot.value('konfirmasi_akun')+')'),
-                ('program','Konfirmasi Pendaftaran ('+snapshot.value('konfirmasi_pendaftaran')+')'),
-                ('refresh','Muat ulang'),('back','Kembali ke Prioritas')],
-                lambda w,b:priority_pages(snapshot,w,b,changed,confirmation=True),default=focus)
+            async def reload():
+                return Snapshot(await live.admin_read(self.is_admin,self.summary),None)
+            current=snapshot
+            def build(data):
+                nonlocal current
+                diff=changed if data is snapshot else changed_metrics(current,data)
+                current=data
+                return [('akun','Konfirmasi Akun ('+data.value('konfirmasi_akun')+')'),
+                    ('program','Konfirmasi Pendaftaran ('+data.value('konfirmasi_pendaftaran')+')'),
+                    ('refresh','Muat ulang'),('back','Kembali ke Prioritas')],lambda w,b:priority_pages(
+                    data,w,b,diff,confirmation=True)
+            action,snapshot=await live.page(view,'PUSAT KONFIRMASI',snapshot,build,reload,default=focus)
+            if snapshot.summary is not None:previous=snapshot
             if action in (None,'back'):
                 return
             if action in ('akun','program'):
@@ -472,7 +736,16 @@ class ConfirmationController:
             except Exception:
                 await view.result('DATA GAGAL DIMUAT','Antrean gagal dimuat. Periksa koneksi, lalu coba lagi.','error')
                 return
-            selection=await view.table(kind,records)
+            async def reload():
+                data=await live.admin_read(self.is_admin,loader)
+                if kind=='akun':data=[x for x in data if x.get('role') in ('siswa','tutor')]
+                return sorted(data,key=lambda x:(str(x.get('created_at') or ''),x[key]))
+            if callable(getattr(view,'live_table',None)) and live.enabled():
+                selection=await live.table(view,'ANTREAN KONFIRMASI '+('AKUN' if kind=='akun' else 'PENDAFTARAN'),records,reload,
+                    key=key,renderer=lambda w,item=None,selected=False:table_row(kind,w,item,selected),
+                    caption='Urutan terlama',empty='Tidak ada akun menunggu konfirmasi.' if kind=='akun' else 'Tidak ada pendaftaran menunggu konfirmasi.')
+            else:
+                selection=await view.table(kind,records)
             if selection in (None,'back'):
                 return
             if selection=='refresh':
@@ -597,5 +870,5 @@ def menu_konfirmasi():
     if not session.punya_role('admin'):
         return
     user=session.get_user() or {}
-    ConfirmationWorkspace(user.get('nama_lengkap') or user.get('username') or 'Admin').run(
+    ConfirmationWorkspace(user.get('nama_lengkap') or user.get('username') or 'Admin',protect_session=True).run(
         build_confirmation_controller().run)

@@ -1,6 +1,8 @@
 """UI-005: varied, responsive academic CLI; all business mutations stay in services."""
 from __future__ import annotations
 
+from . import live_refresh as live
+
 import re
 
 from .admin_confirmation import ConfirmationWorkspace, Field, details_pages, field_rows, value, rupiah
@@ -397,9 +399,17 @@ class AcademicController:
         changed={k for k,v in metrics.items() if v not in (None,'—') and previous.get(k) not in (None,'—') and v!=previous[k]}
         self.previous[kind]={**previous,**{k:v for k,v in metrics.items() if v not in (None,'—')}}
         focus=self.focus.get(kind,choices[0][0])
-        action=await view.page(title,[*choices,('refresh','Muat ulang'),
-            ('back','Kembali ke dashboard' if kind=='root' else 'Kembali ke Akademik')],
-            lambda w,b:academic_pages(data,kind,w,b,changed),default=focus)
+        current=metrics
+        def build(fresh):
+            nonlocal current
+            metrics=overview_metrics(fresh)
+            diff=changed if fresh is data else live.changed(current,metrics)
+            current=metrics
+            return [*choices,('refresh','Muat ulang'),
+            ('back','Kembali ke dashboard' if kind=='root' else 'Kembali ke Akademik')],lambda w,b:academic_pages(fresh,kind,w,b,diff)
+        action,data=await live.page(view,title,data,build,
+            lambda:live.admin_read(self.is_admin,self._overview,kind),default=focus)
+        self.previous[kind]={**self.previous.get(kind,{}),**{k:v for k,v in current.items() if v is not None and v!='—'}}
         if action=='refresh':
             self.focus[kind]=getattr(view,'refresh_focus',None) or focus
         elif action not in (None,'back'):
@@ -461,7 +471,8 @@ class AcademicController:
             rows=await self._read(view,'Memuat data...',loader,service=service)
             if rows is None:
                 return
-            selected=await view.record_table(title,rows,key='id',renderer=renderer,caption='Pilih untuk melihat detail',
+            selected=await live.table(view,title,rows,lambda:live.admin_read(self.is_admin,loader,service=service),
+                key='id',renderer=renderer,caption='Pilih untuk melihat detail',
                 initial=initial,empty=empty)
             if selected=='refresh':
                 continue
@@ -469,9 +480,11 @@ class AcademicController:
             if row is None:
                 return
             initial=selected
-            await view.page(detail_title,[('back','Kembali ke daftar')],
-                lambda w,b:detail_renderer(row,w,b) if detail_renderer is not None else
-                details_pages(sections(row),w,b,full=True,paired=True,notice=note))
+            async def refresh_detail():
+                return live.find_row(await live.admin_read(self.is_admin,loader,service=service),'id',selected)
+            await live.detail(view,detail_title,row,refresh_detail,
+                lambda data,w,b:detail_renderer(data,w,b) if detail_renderer is not None else
+                details_pages(sections(data),w,b,full=True,paired=True,notice=note))
 
     async def browse_programs(self,view):
         await self._browse(view,'DAFTAR PROGRAM DAN KUOTA',self.programs,program_row,program_sections,'DETAIL PROGRAM',detail_renderer=program_detail_pages,empty='Belum ada program bimbel.')
@@ -609,7 +622,8 @@ class AcademicController:
             rows=await self._read(view,'Memuat jadwal...',self.schedules,service=True,**args)
             if rows is None:
                 return
-            selected=await view.record_table('DAFTAR JADWAL MENGAJAR',rows,key='id',renderer=schedule_row,
+            selected=await live.table(view,'DAFTAR JADWAL MENGAJAR',rows,lambda:live.admin_read(self.is_admin,self.schedules,service=True,**args),
+                key='id',renderer=schedule_row,
                 caption=caption+' · Siswa per program · Sesi tercatat',initial=initial,filter_action=True,empty='Tidak ada jadwal sesuai filter.')
             if selected=='filter':
                 new=await self._filters(view)
@@ -624,8 +638,9 @@ class AcademicController:
             row=await self._read(view,'Memuat detail...',self.detail_schedule,selected,service=True)
             if row is None:
                 continue
-            await view.page('DETAIL JADWAL',[('back','Kembali ke daftar')],
-                lambda w,b:details_pages(schedule_sections(row),w,b,full=True,paired=True,
+            await live.detail(view,'DETAIL JADWAL',row,
+                lambda:live.admin_read(self.is_admin,self.detail_schedule,selected,service=True),
+                lambda data,w,b:details_pages(schedule_sections(data),w,b,full=True,paired=True,
                     notice='Peserta dihitung per program. Sesi tercatat termasuk yang dibatalkan.'))
 
     async def add_schedule(self,view):
@@ -729,5 +744,5 @@ def menu_akademik_admin(initial=None):
         return
     user=session.get_user() or {}
     controller=build_controller()
-    ConfirmationWorkspace(user.get('nama_lengkap') or user.get('username') or 'Admin').run(
+    ConfirmationWorkspace(user.get('nama_lengkap') or user.get('username') or 'Admin',protect_session=True).run(
         lambda view:controller.run(view,initial=initial))

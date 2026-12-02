@@ -1,6 +1,7 @@
 """Otorisasi dan validasi pengumuman SIBIMA."""
 
 from app import session
+from app.services.session_access import require_active
 from app.repositories import engagement_repo, user_repo
 
 
@@ -8,13 +9,13 @@ _ROLE_PENERIMA = {"siswa", "tutor"}
 
 
 def _pengguna_aktif(role: str) -> dict:
-    pengguna = session.get_user() or {}
-    if pengguna.get("role") != role or type(pengguna.get("id")) is not int:
-        raise PermissionError(f"Fitur ini hanya untuk {role} aktif.")
-    aktual = user_repo.cari_by_id(pengguna["id"])
-    if not aktual or aktual.get("role") != role or aktual.get("status") != "aktif":
-        raise PermissionError(f"Akun {role} tidak aktif atau sesi tidak valid.")
-    return aktual
+    return require_active(role)
+
+
+def _penerima_aktif(role: str) -> dict:
+    if role not in ("siswa", "tutor"):
+        raise PermissionError("Notifikasi pribadi hanya untuk siswa dan tutor.")
+    return _pengguna_aktif(role)
 
 
 def buat_pengumuman(judul: str, isi: str, target_roles: list[str]) -> dict:
@@ -71,7 +72,7 @@ def pengumuman_terbaru_siswa(limit: int = 3) -> list[dict]:
 
 def daftar_notifikasi(role: str, limit: int = 200) -> list[dict]:
     """Daftar pengumuman aktif untuk akun siswa/tutor yang sedang login."""
-    pengguna = _pengguna_aktif(role)
+    pengguna = _penerima_aktif(role)
     if type(limit) is not int or limit < 1:
         raise ValueError("Batas notifikasi tidak valid.")
     return engagement_repo.daftar_notifikasi_penerima(pengguna["id"], role, limit)
@@ -79,13 +80,13 @@ def daftar_notifikasi(role: str, limit: int = 200) -> list[dict]:
 
 def jumlah_notifikasi_belum_dibaca(role: str) -> int:
     """Hitung badge notifikasi pribadi untuk siswa atau tutor aktif."""
-    pengguna = _pengguna_aktif(role)
+    pengguna = _penerima_aktif(role)
     return engagement_repo.jumlah_notifikasi_belum_dibaca(pengguna["id"], role)
 
 
 def buka_notifikasi(role: str, announcement_id: int) -> dict:
     """Buka notifikasi sesuai peran dan catat sudah dibaca untuk pengguna ini."""
-    pengguna = _pengguna_aktif(role)
+    pengguna = _penerima_aktif(role)
     if type(announcement_id) is not int or announcement_id < 1:
         raise ValueError("ID notifikasi tidak valid.")
     item = engagement_repo.detail_notifikasi_penerima(
@@ -102,20 +103,20 @@ from app.repositories import notification_sync_repo
 
 
 def sinkronisasi_notifikasi(role: str) -> None:
-    user=_pengguna_aktif(role)
+    user=_penerima_aktif(role)
     notification_sync_repo.sinkronisasi(user['id'],role)
 
 
 def daftar_notifikasi_filter(role: str, *, arsip: bool = False,
                              kategori: str = 'semua', sumber: str = 'semua',
                              baca: str = 'semua', limit: int = 200) -> list[dict]:
-    user=_pengguna_aktif(role)
+    user=_penerima_aktif(role)
     return engagement_repo.daftar_notifikasi_penerima(user['id'],role,limit,
         arsip=arsip,kategori=kategori,sumber=sumber,baca=baca)
 
 
 def buka_notifikasi_arsip(role: str, announcement_id: int) -> dict:
-    user=_pengguna_aktif(role)
+    user=_penerima_aktif(role)
     if type(announcement_id) is not int or announcement_id <= 0:
         raise ValueError('ID notifikasi tidak valid.')
     item=engagement_repo.detail_notifikasi_penerima(user['id'],role,announcement_id,arsip=True)
@@ -125,13 +126,13 @@ def buka_notifikasi_arsip(role: str, announcement_id: int) -> dict:
 
 
 def arsipkan_notifikasi_pribadi(role: str, announcement_id: int) -> None:
-    user=_pengguna_aktif(role)
+    user=_penerima_aktif(role)
     if not engagement_repo.arsipkan_notifikasi_pribadi(user['id'],role,announcement_id):
         raise ValueError('Notifikasi tidak ditemukan atau sudah tidak aktif.')
 
 
 def tandai_semua_dibaca(role: str) -> int:
-    user=_pengguna_aktif(role)
+    user=_penerima_aktif(role)
     return engagement_repo.tandai_semua_dibaca(user['id'],role)
 
 

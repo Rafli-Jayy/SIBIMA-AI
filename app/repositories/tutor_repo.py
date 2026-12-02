@@ -3,6 +3,7 @@
 from psycopg.rows import dict_row
 
 from app.db import pool
+from app.realtime import commit_and_notify
 
 
 def profil(tutor_id: int):
@@ -39,7 +40,7 @@ def ubah_profil(tutor_id: int, *, keahlian: str | None, no_hp: str | None) -> bo
             "INSERT INTO activity_logs (user_id, aksi, detail) VALUES (%s, 'PROFIL_TUTOR_DIUBAH', %s);",
             (tutor_id, "fields=keahlian,no_hp"),
         )
-        conn.commit()
+        commit_and_notify(conn)
         return True
 
 
@@ -49,4 +50,4 @@ def catat_aktivitas(tutor_id: int, aksi: str, detail: str | None = None) -> None
             "INSERT INTO activity_logs (user_id, aksi, detail) VALUES (%s, %s, %s);",
             (tutor_id, aksi, detail),
         )
-        conn.commit()
+        commit_and_notify(conn)

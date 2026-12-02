@@ -56,12 +56,12 @@ class CommunicationController(FeatureController):
         while True:
             count=await self.read(self.service.jumlah_notifikasi_belum_dibaca,'tutor')
             if count is None:return None
-            def render(w,b):
-                return metrics_pages([('BELUM DIBACA',str(count),'Kotak masuk')],w,b,
+            def build(data):
+                return [('inbox','Kotak Masuk'),('allread','Tandai Semua Dibaca'),('archive','Arsip Saya'),
+                    ('refresh','Muat ulang'),('back','Kembali')],lambda w,b:metrics_pages([('BELUM DIBACA',str(data),'Kotak masuk')],w,b,
                     note='Arsip pribadi hanya memengaruhi akun ini.'+(' Pengingat belum dapat diperbarui.' if not sync_ok else ''))
-            action=await self.view.page('PUSAT NOTIFIKASI',[
-                ('inbox','Kotak Masuk'),('allread','Tandai Semua Dibaca'),('archive','Arsip Saya'),
-                ('refresh','Muat ulang'),('back','Kembali')],render,default=focus)
+            action,count=await self.live_page('PUSAT NOTIFIKASI',count,build,
+                lambda:self.read(self.service.jumlah_notifikasi_belum_dibaca,'tutor'),default=focus)
             if action in (None,'back'):return None
             if action=='refresh':sync_ok=await self.sync();continue
             focus=action
@@ -105,12 +105,16 @@ class CommunicationController(FeatureController):
             if active is None:return
             archives=await self.read(self.service.daftar_pengumuman_tutor,'arsip')
             if archives is None:return
-            action=await self.view.page('PENGUMUMAN KELAS',[
-                ('buat','Buat Pengumuman Baru'),('aktif',f'Pengumuman Aktif ({len(active)})'),
-                ('arsip',f'Arsip & Pengumuman Berakhir ({len(archives)})'),('refresh','Muat ulang'),('back','Kembali')],
-                lambda w,b:metrics_pages([('AKTIF',str(len(active)),'Pengumuman kelas'),('ARSIP',str(len(archives)),'Sudah berakhir')],
-                    w,b,note='Penerima: siswa aktif pada program yang diampu. Tanpa email broadcast.'),
-                default=focus)
+            async def reload():
+                return (await self.read(self.service.daftar_pengumuman_tutor,'aktif'),
+                        await self.read(self.service.daftar_pengumuman_tutor,'arsip'))
+            def build(data):
+                active,archives=data
+                return [('buat','Buat Pengumuman Baru'),('aktif',f'Pengumuman Aktif ({len(active)})'),
+                    ('arsip',f'Arsip & Pengumuman Berakhir ({len(archives)})'),('refresh','Muat ulang'),('back','Kembali')],lambda w,b:metrics_pages(
+                    [('AKTIF',str(len(active)),'Pengumuman kelas'),('ARSIP',str(len(archives)),'Sudah berakhir')],
+                    w,b,note='Penerima: siswa aktif pada program yang diampu. Tanpa email broadcast.')
+            action,_=await self.live_page('PENGUMUMAN KELAS',(active,archives),build,reload,default=focus)
             if action in (None,'back'):return
             if action=='refresh':continue
             focus=action
@@ -183,7 +187,8 @@ class CommunicationController(FeatureController):
             if rows is None:return
             r=await self.pick('PERTEMUAN TERTUNDA',rows,PENDING,initial=focus,
                 caption='Maks. 200 · jadwal lewat belum membuktikan kelas berlangsung',
-                empty='Tidak ada pertemuan yang perlu dilaporkan.')
+                empty='Tidak ada pertemuan yang perlu dilaporkan.',
+                live_key=lambda x:(x['schedule_id'],x['tanggal']),loader=lambda:self.read(self.service.daftar_pertemuan_tertunda_tutor,200))
             if r=='refresh':continue
             if r is None:return
             focus=r['_ui_key']

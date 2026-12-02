@@ -25,6 +25,7 @@ from app.ui.console import (
 from app.utils.formatters import rupiah
 from app.ui.student_dashboard_grid import tampilkan_dashboard_siswa
 from app.ui.student_workspace import StudentDashboardNavigator, pilih_onboarding_siswa, tampilkan_status_akun
+from app.ui.session_notice import show_logout, show_session_notice
 
 
 GAYA_SIBIMA = Style([
@@ -64,7 +65,11 @@ def _pengguna_siswa():
         return None
     if type(pengguna.get("id")) is not int:
         return None
-    return pengguna
+    terbaru=session.verify('siswa',allow_pending_student=True)
+    # Upgrade pending onboarding only when the database has approved it.
+    if pengguna.get('status')=='menunggu_konfirmasi' and terbaru.get('status')=='aktif':
+        session.set_user(terbaru)
+    return terbaru
 
 
 def _ambil_pendaftaran(student_id):
@@ -369,8 +374,7 @@ def _jalankan_onboarding(pengguna):
             terbaru = user_repo.cari_by_id(student_id)
             if terbaru is None or terbaru.get("role") != "siswa":
                 session.logout()
-                gagal("Akun siswa tidak ditemukan. Sesi telah ditutup.")
-                _jeda()
+                show_session_notice("SESI BERAKHIR","Akun siswa tidak ditemukan.")
                 return False
             session.set_user(terbaru)
             pengguna = terbaru
@@ -384,15 +388,14 @@ def _jalankan_onboarding(pengguna):
                 return False
             if not terbaru.get("email_verified"):
                 session.logout()
-                gagal("Email belum diverifikasi. Silakan verifikasi terlebih dahulu.")
-                _jeda()
+                show_session_notice("EMAIL BELUM TERVERIFIKASI","Silakan verifikasi email terlebih dahulu.")
                 return False
 
+            if terbaru.get('status')!='menunggu_konfirmasi':
+                raise session.SessionRevoked('Status onboarding berubah.')
             enrollments = enrollment_repo.enrollment_siswa(student_id)
         except psycopg.Error as exc:
-            bersihkan_layar()
-            gagal(f"Gagal memeriksa status onboarding ({type(exc).__name__}).")
-            _jeda()
+            show_session_notice("DATA GAGAL DIMUAT","Status akun belum dapat diperiksa. Periksa koneksi, lalu login kembali.")
             return False
 
         # Account approval remains separate from enrollment approval. The new
@@ -400,8 +403,7 @@ def _jalankan_onboarding(pengguna):
         pilihan = pilih_onboarding_siswa(pengguna, enrollments)
         if pilihan is None or pilihan == "logout":
             session.logout()
-            sukses("Logout siswa berhasil. Sesi telah ditutup.")
-            _jeda("Tekan Enter untuk kembali ke menu utama...")
+            show_logout()
             return False
         # Refresh loops back through user_repo.cari_by_id and the original gates.
 
@@ -412,9 +414,8 @@ def jalankan():
     while True:
         pengguna = _pengguna_siswa()
         if pengguna is None:
-            gagal("Sesi siswa tidak valid. Silakan login kembali.")
             session.logout()
-            _jeda()
+            show_session_notice("SESI BERAKHIR","Sesi siswa tidak valid. Silakan login kembali.")
             return
 
         # Siswa boleh login sebelum approval hanya untuk memeriksa status akun.
@@ -426,17 +427,14 @@ def jalankan():
             continue
 
         if pengguna.get("status") != "aktif":
-            gagal("Akun siswa belum aktif. Silakan periksa status pendaftaran.")
             session.logout()
-            _jeda()
+            show_session_notice("AKUN BELUM AKTIF","Silakan periksa status pendaftaran.")
             return
 
         try:
             enrollments = _ambil_pendaftaran(pengguna["id"])
         except psycopg.Error as exc:
-            bersihkan_layar()
-            gagal(f"Gagal memuat data kelas ({type(exc).__name__}).")
-            _jeda()
+            show_session_notice("DATA GAGAL DIMUAT","Data kelas gagal dimuat. Periksa koneksi, lalu login kembali.")
             return
 
         pilihan = navigator.run(pengguna, enrollments)
@@ -445,10 +443,10 @@ def jalankan():
 
         if pilihan is None or pilihan == "logout":
             session.logout()
-            sukses("Logout siswa berhasil. Sesi telah ditutup.")
-            _jeda("Tekan Enter untuk kembali ke menu utama...")
+            show_logout()
             return
 
+        session.verify('siswa')  # do not dispatch with stale credentials
         if pilihan == "katalog":
             menu_katalog(pengguna)
         elif pilihan == "pendaftaran":

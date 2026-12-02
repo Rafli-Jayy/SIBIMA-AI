@@ -3,6 +3,7 @@
 from psycopg.rows import dict_row
 
 from app.db import pool
+from app.realtime import commit_and_notify
 from app.config import PAYMENT_SIMULATION_SUCCESS_RATE
 
 STATUS_TAGIHAN = {"belum_dibayar", "lunas", "batal"}
@@ -98,7 +99,7 @@ def buat_tagihan_bulanan(admin_id: int) -> list[dict]:
                 cur, admin_id, "BILLING_TAGIHAN_BULANAN",
                 f"Admin membuat {len(dibuat)} tagihan untuk periode bulan berjalan.",
             )
-        conn.commit()
+        commit_and_notify(conn, changed=bool(dibuat))
     return dibuat
 
 
@@ -224,7 +225,7 @@ def proses_simulasi_pembayaran(student_id: int, invoice_id: int, *, hasil_overri
                 aksi = "BILLING_SIMULASI_GAGAL"
                 detail = f"Simulasi pembayaran {kode_bayar} untuk invoice {invoice['no_invoice']} gagal."
             _catat_log(cur, student_id, aksi, detail)
-        conn.commit()
+        commit_and_notify(conn)
     return {
         **payment, "invoice_id": invoice_id, "no_invoice": invoice["no_invoice"],
         "invoice_jumlah": invoice["jumlah"], "nama_program": invoice["nama_program"],

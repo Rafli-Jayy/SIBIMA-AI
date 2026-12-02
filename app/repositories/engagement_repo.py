@@ -3,6 +3,7 @@
 from psycopg.rows import dict_row
 
 from app.db import pool
+from app.realtime import commit_and_notify
 
 
 _ROLE_LABEL = {"siswa": "Siswa", "tutor": "Tutor"}
@@ -42,7 +43,7 @@ def buat_pengumuman(judul: str, isi: str, admin_id: int, target_roles: list[str]
                 "PENGUMUMAN_DIBUAT",
                 f"Pengumuman ID {pengumuman['id']} dibuat untuk {', '.join(_ROLE_LABEL[r] for r in target_roles)}: {judul[:160]}",
             )
-        conn.commit()
+        commit_and_notify(conn)
     pengumuman["target_roles"] = list(target_roles)
     return pengumuman
 
@@ -120,7 +121,7 @@ def arsipkan_pengumuman(announcement_id: int, admin_id: int) -> bool:
                     "PENGUMUMAN_DIARSIPKAN",
                     f"Pengumuman ID {item['id']} diarsipkan: {item['judul'][:160]}",
                 )
-        conn.commit()
+        commit_and_notify(conn, changed=item is not None)
     return item is not None
 
 
@@ -266,7 +267,7 @@ def detail_notifikasi_penerima(user_id: int, role: str, announcement_id: int,
             cur.execute("""INSERT INTO pembacaan_pengumuman(id_pengumuman,id_pengguna)
               VALUES (%s,%s) ON CONFLICT (id_pengumuman,id_pengguna) DO NOTHING;""",
               (announcement_id,user_id))
-        conn.commit()
+        commit_and_notify(conn, changed=not arsip and cur.rowcount>0)
         return item
 
 
@@ -281,7 +282,7 @@ def tandai_semua_dibaca(user_id: int, role: str) -> int:
           ON CONFLICT (id_pengumuman,id_pengguna) DO NOTHING;
         ''', (user_id,user_id,user_id,role))
         n=cur.rowcount
-        conn.commit()
+        commit_and_notify(conn, changed=n>0)
         return n
 
 
@@ -304,7 +305,7 @@ def arsipkan_notifikasi_pribadi(user_id: int, role: str, announcement_id: int) -
           RETURNING id_pengumuman AS announcement_id;
         ''', (user_id,announcement_id,user_id,role))
         ok=cur.fetchone() is not None
-        conn.commit()
+        commit_and_notify(conn, changed=ok)
         return ok
 
 
@@ -375,7 +376,7 @@ def terbitkan_pengumuman_tutor(tutor_id: int, program_id: int, judul: str,
         n=len(cur.fetchall())
         if n==0: raise ValueError('Tidak ada penerima saat penerbitan.')
         _catat_log(cur,tutor_id,'PENGUMUMAN_TUTOR_DIBUAT',f'program_id={program_id}; batch={batch}; siswa={n}')
-        conn.commit()
+        commit_and_notify(conn)
         return {'batch_key':batch,'jumlah_penerima':n,'expires_at':expires_at,'nama_program':program['nama']}
 
 
@@ -408,5 +409,5 @@ def akhiri_pengumuman_tutor(tutor_id: int, batch_key: str) -> bool:
             (batch_key,tutor_id))
         n=len(cur.fetchall())
         if n: _catat_log(cur,tutor_id,'PENGUMUMAN_TUTOR_DIAKHIRI',f'batch={batch_key}; pesan={n}')
-        conn.commit()
+        commit_and_notify(conn, changed=n>0)
         return n>0

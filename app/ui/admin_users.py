@@ -1,6 +1,8 @@
 """UI-004: Data Pengguna as one Admin workspace; existing services own all writes."""
 from __future__ import annotations
 
+from . import live_refresh as live
+
 from .admin_confirmation import ConfirmationWorkspace, Field, details_pages, value, yes
 from .admin_workspace import (Snapshot, line, pad, width_of, paginate_blocks,
                               _metric_bands, _stat_rows, _compact_section)
@@ -306,9 +308,20 @@ class DataUsersController:
         if data is not None:
             self.previous[kind]=data
         focus=self.focus.get(kind,choices[0][0])
-        action=await view.page(title,[*choices,('refresh','Muat ulang'),
-                    ('back','Kembali ke dashboard' if kind=='root' else 'Kembali ke Data Pengguna')],
-                    lambda w,b:dashboard_pages(data,kind,w,b,changed),default=focus)
+        current=data
+        def build(fresh):
+            nonlocal current
+            metrics=account_metrics(fresh) if kind in ('root','akun') else profile_metrics(fresh,kind)
+            diff=changed if fresh is rows else live.changed(current,metrics)
+            current=metrics
+            return [*choices,('refresh','Muat ulang'),
+                    ('back','Kembali ke dashboard' if kind=='root' else 'Kembali ke Data Pengguna')],lambda w,b:dashboard_pages(metrics,kind,w,b,diff)
+        async def reload():
+            if kind in ('root','akun'):
+                return await live.admin_read(self.is_admin,self.accounts,None,None)
+            return await live.admin_read(self.is_admin,self.students if kind=='siswa' else self.tutors)
+        action,rows=await live.page(view,title,rows,build,reload,default=focus)
+        if current is not None:self.previous[kind]=current
         if action=='refresh':
             self.focus[kind]=getattr(view,'refresh_focus',None) or focus
         elif action not in (None,'back'):
@@ -381,7 +394,8 @@ class DataUsersController:
             if rows is None:
                 return
             role,state=filters
-            selected=await view.record_table('DAFTAR AKUN',rows,key='id',renderer=account_row,
+            selected=await live.table(view,'DAFTAR AKUN',rows,
+                lambda:live.admin_read(self.is_admin,self.accounts,*filters),key='id',renderer=account_row,
                 caption=ROLE.get(role,'Semua role')+' · '+STATUS.get(state,'Semua status'),
                 filter_action=True,initial=initial,empty='Tidak ada akun sesuai filter.')
             if selected=='filter':
@@ -396,8 +410,10 @@ class DataUsersController:
             if row is None:
                 return
             initial=selected
-            await view.page('DETAIL AKUN',[('back','Kembali ke daftar')],
-                lambda w,b:details_pages(account_sections(row),w,b,full=True,paired=True))
+            async def refresh_detail():
+                return live.find_row(await live.admin_read(self.is_admin,self.accounts,*filters),'id',selected)
+            await live.detail(view,'DETAIL AKUN',row,refresh_detail,
+                lambda data,w,b:details_pages(account_sections(data),w,b,full=True,paired=True))
 
     async def account_action(self,view,action):
         titles={'status':'PILIH AKUN AKTIF/NONAKTIF','unlock':'PILIH AKUN UNTUK BUKA KUNCI',
@@ -544,7 +560,8 @@ class DataUsersController:
                 j,p,s,c=filters
                 caption=' · '.join(x for x in (('Cari: '+c) if c else '',('Jenjang: '+j) if j else '',
                         ('Program ID: '+str(p)) if p else '',STATUS.get(s,'') if s else '') if x) or 'Semua data'
-            selected=await view.record_table(title,rows,key='user_id',
+            selected=await live.table(view,title,rows,
+                lambda:live.admin_read(self.is_admin,fn,*(filters if kind=='siswa' else ())),key='user_id',
                 renderer=lambda w,row=None,selected=False:profile_row(kind,w,row,selected),
                 caption=caption,filter_action=kind=='siswa',initial=initial,
                 empty='Tidak ada profil sesuai kriteria.')
@@ -578,8 +595,9 @@ class DataUsersController:
             return
         while self.is_admin():
             link='Riwayat Pendaftaran' if kind=='siswa' else 'Jadwal Mengajar'
-            action=await view.page('DETAIL '+kind.upper(),[('related',link),('back','Kembali ke daftar')],
-                lambda w,b:details_pages(profile_sections(kind,row),w,b,full=True,paired=True))
+            action,row=await live.page(view,'DETAIL '+kind.upper(),row,
+                lambda data:([('related',link),('back','Kembali ke daftar')],lambda w,b:details_pages(profile_sections(kind,data),w,b,full=True,paired=True)),
+                lambda:live.admin_read(self.is_admin,fn,user_id))
             if action!='related':
                 return
             await self.related(view,kind,user_id)
@@ -597,7 +615,11 @@ class DataUsersController:
                 return
             key='enrollment_id' if kind=='siswa' else 'id'
             title='RIWAYAT PENDAFTARAN SISWA' if kind=='siswa' else 'JADWAL MENGAJAR TUTOR'
-            selected=await view.record_table(title,rows,key=key,initial=initial,
+            async def reload():
+                if kind=='siswa':
+                    await live.admin_read(self.is_admin,self.student_detail,user_id)
+                return await live.admin_read(self.is_admin,self.history if kind=='siswa' else self.schedules,user_id)
+            selected=await live.table(view,title,rows,reload,key=key,initial=initial,
                 renderer=lambda w,row=None,selected=False:history_row(kind,w,row,selected),
                 caption='Riwayat program' if kind=='siswa' else 'Jadwal aktif dan nonaktif',
                 empty='Belum ada riwayat pendaftaran.' if kind=='siswa' else 'Belum ada jadwal mengajar.')
@@ -607,15 +629,17 @@ class DataUsersController:
             if row is None:
                 return
             initial=selected
-            fields=([('ID',value(row,key)),('Program',value(row,'nama_program')),
+            def fields(row):return ([('ID',value(row,key)),('Program',value(row,'nama_program')),
                      ('Status',value(row,'status')),('Tanggal daftar',value(row,'created_at')),
                      ('Diproses',value(row,'processed_at'))] if kind=='siswa' else
                     [('ID',value(row,key)),('Kode program',value(row,'kode_program')),
                      ('Program',value(row,'nama_program')),('Hari',value(row,'hari')),
                      ('Jam',value(row,'jam_mulai')+'–'+value(row,'jam_selesai')),
                      ('Ruang',value(row,'ruang')),('Status','Aktif' if row.get('aktif') else 'Nonaktif')])
-            await view.page('DETAIL PROGRAM' if kind=='siswa' else 'DETAIL JADWAL',[('back','Kembali ke daftar')],
-                lambda w,b:details_pages([(title,fields)],w,b,full=True))
+            async def refresh_detail():
+                return live.find_row(await reload(),key,selected)
+            await live.detail(view,'DETAIL PROGRAM' if kind=='siswa' else 'DETAIL JADWAL',row,refresh_detail,
+                lambda data,w,b:details_pages([(title,fields(data))],w,b,full=True))
 
     async def profile_action(self,view,kind,action):
         initial=None
@@ -698,5 +722,5 @@ def menu_data_pengguna_admin(initial=None):
         return
     user=session.get_user() or {}
     controller=build_controller()
-    ConfirmationWorkspace(user.get('nama_lengkap') or user.get('username') or 'Admin').run(
+    ConfirmationWorkspace(user.get('nama_lengkap') or user.get('username') or 'Admin',protect_session=True).run(
         lambda view:controller.run(view,initial=initial))

@@ -18,6 +18,9 @@ from .relevance import is_relevant
 
 COLLECTION_NAME = "sibima_rag_patch4c_v1"
 SCHEMA = "sibima_rag_index_v1"
+VERIFIED_COLLECTION_NAME = "sibima_rag_qa002c_v2"
+VERIFIED_ROOT = Path(__file__).resolve().parents[3] / "knowledge/verified"
+TECHNICAL_PREFIXES = ("sibima-flow-", "sibima-code-", "sibima-schema-")
 
 
 class IndexAccessError(PermissionError):
@@ -50,6 +53,10 @@ class KnowledgeVectorStore:
         if self.source_root == self.index_dir or self.source_root in self.index_dir.parents:
             # Index files must never be treated as candidate source documents.
             raise IndexAccessError("Folder indeks tidak boleh berada di dalam folder sumber dokumen.")
+        canonical = VERIFIED_ROOT.resolve()
+        if canonical in self.source_root.parents or self.source_root in canonical.parents:
+            raise IndexAccessError("Sumber teknis wajib memakai seluruh folder verified.")
+        self._verified = self.source_root == canonical
         if client is None:
             try:
                 import chromadb
@@ -58,6 +65,16 @@ class KnowledgeVectorStore:
             self.index_dir.mkdir(parents=True, exist_ok=True)
             client = chromadb.PersistentClient(path=str(self.index_dir))
         self._client = client
+
+    def _approved_sources(self):
+        if not self._verified:
+            return None
+        # Check every new request, even for a store already cached by the UI.
+        from tools.verify_sibima_knowledge import DOCUMENTS, verify
+        ok, _errors = verify(project_root=self.source_root.parent.parent)
+        if not ok:
+            raise IndexAccessError("Knowledge teknis belum cocok dengan source terpasang.")
+        return frozenset(DOCUMENTS)
 
     def _source_path(self, relative: str) -> Path:
         source = self.source_root / relative
@@ -90,23 +107,29 @@ class KnowledgeVectorStore:
             )
 
     def _collection(self, *, create: bool):
+        name = VERIFIED_COLLECTION_NAME if self._verified else COLLECTION_NAME
         if create:
             col = self._client.get_or_create_collection(
-                name=COLLECTION_NAME,
+                name=name,
                 metadata={"schema": SCHEMA, "embedder_id": self.embedder.identity,
                           "dim": self.embedder.dimension},
                 configuration={"hnsw": {"space": "cosine"}},
                 embedding_function=None,
             )
         else:
-            col = self._client.get_collection(name=COLLECTION_NAME, embedding_function=None)
+            col = self._client.get_collection(name=name, embedding_function=None)
         self._check_collection(col)
         return col
 
     def index_document(self, path: str | Path) -> int:
         """Index an explicitly approved source document; never index previews."""
+        approved = self._approved_sources()
         relative = self._relative(path)
+        if approved is not None and relative not in approved:
+            raise IndexAccessError("Dokumen tidak ada di manifest knowledge QA002C.")
         doc = load_document(self._source_path(relative), preview=False)
+        if not self._verified and doc.document_id.startswith(TECHNICAL_PREFIXES):
+            raise IndexAccessError("Dokumen teknis SIBIMA wajib melalui manifest verified.")
         chunks = chunk_document(doc, preview=False)
         if not chunks:
             raise DocumentFormatError("Tidak ada chunk untuk diindeks.")
@@ -161,6 +184,9 @@ class KnowledgeVectorStore:
             raise ValueError("Pertanyaan pencarian kosong atau terlalu panjang.")
         if not 1 <= limit <= 10 or not 0 <= max_distance <= 2:
             raise ValueError("Batas hasil atau jarak tidak valid.")
+        approved = self._approved_sources()
+        if approved is not None and role != "admin":
+            return []
         col = self._collection(create=False)
         if col.count() == 0:
             return []
@@ -187,10 +213,14 @@ class KnowledgeVectorStore:
             relative = metadata.get("relative_source")
             if not isinstance(relative, str):
                 continue
+            if approved is not None and relative not in approved:
+                continue
             if relative not in verified:
                 try:
                     source = self._source_path(relative)
                     doc = load_document(source, role=role, preview=False)
+                    if not self._verified and doc.document_id.startswith(TECHNICAL_PREFIXES):
+                        raise IndexAccessError("Dokumen teknis di luar manifest verified.")
                     pieces = {c.chunk_id: c for c in chunk_document(doc, role=role, preview=False)}
                     verified[relative] = (doc, pieces, sha256(doc.text.encode("utf-8")).hexdigest())
                 except (DocumentAccessError, DocumentFormatError, IndexAccessError):

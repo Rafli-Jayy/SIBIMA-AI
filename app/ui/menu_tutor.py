@@ -1,6 +1,6 @@
 """Dashboard dan navigasi Tutor UI-008."""
 from app import session
-from app.ui.console import bersihkan_layar, gagal, sukses
+from app.ui.session_notice import show_logout, show_session_notice
 from app.ui.tutor_workspace import TutorDashboardNavigator
 from app.ui import tutor_academic, tutor_communication
 
@@ -10,20 +10,17 @@ def jalankan():
     while True:
         pengguna=session.get_user()
         if not pengguna or pengguna.get('role')!='tutor':
-            gagal('Akses ditolak. Silakan login menggunakan akun tutor.')
+            show_session_notice('AKSES DITOLAK','Silakan login sebagai Tutor.')
             return
+        pengguna=session.verify('tutor')
         pilihan=navigator.run(pengguna)
         if pilihan=='refresh':
             continue
         if pilihan is None or pilihan=='logout':
             session.logout()
-            bersihkan_layar()
-            sukses('Logout berhasil. Sesi telah ditutup.')
-            try:
-                input('\nTekan Enter untuk kembali ke menu utama...')
-            except (EOFError,KeyboardInterrupt):
-                pass
+            show_logout()
             return
+        session.verify('tutor')  # gate every dispatch, even in manual mode
         if pilihan == "ai":
             from app.services.ai_service import buka_ai
             buka_ai("tutor")

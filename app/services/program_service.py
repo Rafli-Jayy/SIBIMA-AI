@@ -6,6 +6,7 @@ import re
 import psycopg
 
 from app import session
+from app.services.session_access import active_or_none
 from app.repositories import program_repo, user_repo
 
 _BOBOT = ("bobot_tugas", "bobot_kuis", "bobot_uts", "bobot_uas")
@@ -16,19 +17,7 @@ _KOLOM_PROGRAM = {
 
 
 def _admin_aktif():
-    pengguna = session.get_user()
-    if not pengguna or pengguna.get("role") != "admin":
-        return None
-    user_id = pengguna.get("id")
-    if type(user_id) is not int or user_id <= 0:
-        return None
-    try:
-        admin = user_repo.cari_by_id(user_id)
-    except psycopg.Error:
-        return None
-    if not admin or admin.get("role") != "admin" or admin.get("status") != "aktif":
-        return None
-    return admin
+    return active_or_none('admin')
 
 
 def _teks(value, nama, batas, wajib=True):

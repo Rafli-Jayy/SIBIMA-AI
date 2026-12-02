@@ -1,7 +1,9 @@
 """UI-008 shared tutor workspace and adaptive dashboard."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from . import live_refresh as live
+from app import session
 from datetime import date
 
 from .student_features import StudentFeatureWorkspace, empty_pages
@@ -20,6 +22,7 @@ MENU=[
 
 class TutorWorkspace(StudentFeatureWorkspace):
     """The common bounded page/table/form shell, with Tutor identity."""
+    session_role='tutor'
     def _header(self):
         h=self._header_height()
         w=self._admin_width()
@@ -38,7 +41,7 @@ def run_tutor(controller):
     user=session.get_user() or {}
     if user.get('role')!='tutor' or user.get('status')!='aktif':
         return None
-    return TutorWorkspace(name(user)).run(controller)
+    return TutorWorkspace(name(user),protect_session=True).run(controller)
 
 
 @dataclass(frozen=True)
@@ -103,7 +106,7 @@ def _weekly(rows,w):
     return out
 
 
-def dashboard_pages(snap,width,budget):
+def dashboard_pages(snap,width,budget,previous=None):
     b=max(1,budget)
     blocks=[]
     if snap.schedules==[] and snap.metric('program_diampu')=='0':
@@ -111,7 +114,7 @@ def dashboard_pages(snap,width,budget):
     metrics=[('PROGRAM DIAMPU','program_diampu','Program aktif'),
              ('SISWA AKTIF','siswa_aktif','Siswa unik'),('JADWAL AKTIF','jadwal_aktif','Slot mingguan'),
              ('PERLU LAPORAN','sesi_perlu_laporan','Sesi tercatat')]
-    tiles=[(title,lambda w,k=k,d=d:stat_tile(snap.metric(k),d,w)) for title,k,d in metrics]
+    tiles=[(title,lambda w,k=k,d=d:stat_tile(snap.metric(k),d,w,changed=previous is not None and previous.metric(k)!=snap.metric(k) and snap.metric(k)!='—')) for title,k,d in metrics]
     if width<96:
         for i in range(0,len(tiles),2):add_band(blocks,tiles[i:i+2],width,b)
     else:add_band(blocks,tiles,width,b)
@@ -131,13 +134,17 @@ def dashboard_pages(snap,width,budget):
     return paginate_blocks(blocks,b)
 
 
-def _load(user):
+def _load(user,*,refresh=False):
+    principal=session.get_user()
+    session.verify('tutor',expected_user=principal,expected_id=user['id'])
     from app.repositories import tutor_dashboard_repo
     from app.services import engagement_service
-    return load_snapshot(user,stats=tutor_dashboard_repo.ringkasan_tutor,
+    result=load_snapshot(user,stats=tutor_dashboard_repo.ringkasan_tutor,
         schedules=tutor_dashboard_repo.jadwal_mingguan_tutor,
-        sync=engagement_service.sinkronisasi_notifikasi,
+        sync=(lambda _:None) if refresh else engagement_service.sinkronisasi_notifikasi,
         unread=engagement_service.jumlah_notifikasi_belum_dibaca)
+    session.verify('tutor',expected_user=principal)
+    return result
 
 
 class TutorDashboardNavigator:
@@ -147,10 +154,21 @@ class TutorDashboardNavigator:
 
     async def choose(self,view,user):
         snap=await view.busy('Memuat aktivitas pengajar...',self.load,user)
-        choices=[(key,title+(f' ({snap.unread} belum dibaca)' if key=='notifikasi' and snap.unread else '')) for key,title in MENU]
-        result=await view.page('PUSAT AKTIVITAS PENGAJAR',choices,lambda w,b:dashboard_pages(snap,w,b),default=self.focus)
+        current=snap
+        def build(data):
+            nonlocal current
+            previous=current
+            current=data
+            choices=[(key,title+(f' ({data.unread} belum dibaca)' if key=='notifikasi' and data.unread else '')) for key,title in MENU]
+            return choices,lambda w,b:dashboard_pages(data,w,b,previous)
+        async def refresh():
+            if self.load is _load:
+                data=await live.read(_load,user,refresh=True)
+                return replace(data,sync_ok=snap.sync_ok)
+            return await live.read(self.load,user)
+        result,snap=await live.page(view,'PUSAT AKTIVITAS PENGAJAR',snap,build,refresh,default=self.focus)
         self.focus=(getattr(view,'refresh_focus',None) or self.focus) if result=='refresh' else result or self.focus
         return result
 
     def run(self,user):
-        return TutorWorkspace(name(user)).run(lambda view:self.choose(view,user))
+        return TutorWorkspace(name(user),protect_session=self.load is _load).run(lambda view:self.choose(view,user))

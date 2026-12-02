@@ -17,6 +17,7 @@ Fungsi yang direncanakan:
 from psycopg.rows import dict_row
 
 from app.db import pool
+from app.realtime import commit_and_notify
 
 
 def proses_persetujuan_akun(
@@ -197,7 +198,7 @@ def proses_persetujuan_akun(
                     "Status akun berubah. Muat ulang daftar konfirmasi."
                 )
 
-        conn.commit()
+        commit_and_notify(conn)
 
     return {
         "user_id": user_id,

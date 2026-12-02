@@ -3,6 +3,7 @@
 from psycopg.rows import dict_row
 
 from app.db import pool
+from app.realtime import commit_and_notify
 
 
 _STATUS_USER = {
@@ -72,7 +73,7 @@ def ubah_status_akun_admin(user_id: int, status_baru: str, admin_id: int) -> boo
                 conn.rollback()
                 return False
             _catat(cur, admin_id, "STATUS_AKUN_DIUBAH", f"user_id={user_id}; status={status_baru}")
-        conn.commit()
+        commit_and_notify(conn)
     return True
 
 
@@ -94,7 +95,7 @@ def buka_kunci_akun_admin(user_id: int, admin_id: int) -> bool:
                 conn.rollback()
                 return False
             _catat(cur, admin_id, "AKUN_DIBUKA_KUNCI", f"user_id={user_id}")
-        conn.commit()
+        commit_and_notify(conn)
     return True
 
 
@@ -118,7 +119,7 @@ def reset_password_akun_admin(user_id: int, password_hash: str, admin_id: int) -
                 conn.rollback()
                 return False
             _catat(cur, admin_id, "PASSWORD_AKUN_DIRESET", f"user_id={user_id}")
-        conn.commit()
+        commit_and_notify(conn)
     return True
 
 
@@ -215,7 +216,7 @@ def ubah_siswa_admin(user_id: int, perubahan: dict, admin_id: int) -> bool:
                     (*perubahan_siswa.values(), user_id),
                 )
             _catat(cur, admin_id, "PROFIL_SISWA_DIUBAH", f"user_id={user_id}; kolom={','.join(perubahan)}")
-        conn.commit()
+        commit_and_notify(conn)
     return True
 
 
@@ -298,5 +299,5 @@ def ubah_tutor_admin(user_id: int, perubahan: dict, admin_id: int) -> bool:
                     (*perubahan_tutor.values(), user_id),
                 )
             _catat(cur, admin_id, "PROFIL_TUTOR_DIUBAH", f"user_id={user_id}; kolom={','.join(perubahan)}")
-        conn.commit()
+        commit_and_notify(conn)
     return True

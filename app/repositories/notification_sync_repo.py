@@ -6,6 +6,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from psycopg.rows import dict_row
 from app.db import pool
+from app.realtime import commit_and_notify
 
 
 def sinkronisasi(user_id: int, role: str) -> None:
@@ -87,7 +88,7 @@ def sinkronisasi(user_id: int, role: str) -> None:
             for schedule_id, item_id in active.items():
                 if schedule_id not in pending:
                     cur.execute('UPDATE announcements SET expires_at=now() WHERE id=%s', (item_id,))
-        conn.commit()
+        commit_and_notify(conn)
 
 
 def daftar_pertemuan_tertunda(tutor_id: int, limit: int = 200) -> list[dict]:
@@ -163,5 +164,5 @@ def buka_pertemuan_terlewat(tutor_id: int, schedule_id: int, tanggal) -> int:
         cur.execute('''INSERT INTO activity_logs(user_id,aksi,detail)
           VALUES (%s,'PERTEMUAN_TERLAMBAT_DIBUKA',%s)''',
           (tutor_id,f'session_id={new_id}; schedule_id={schedule_id}; tanggal={tanggal.isoformat()}'))
-        conn.commit()
+        commit_and_notify(conn)
         return new_id

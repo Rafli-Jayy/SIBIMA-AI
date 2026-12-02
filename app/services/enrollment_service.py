@@ -3,6 +3,7 @@
 import psycopg
 
 from app import session
+from app.services.session_access import require_active
 from app.repositories import enrollment_repo, user_repo
 
 
@@ -28,20 +29,13 @@ def daftar_program(student_id: int, program_id: int):
         return False, "Akses ditolak. Kamu hanya dapat mendaftarkan akun sendiri."
 
     try:
-        user = user_repo.cari_by_id(session_student_id)
-        if user is None or user.get("role") != "siswa":
-            return False, "Data akun siswa tidak ditemukan."
-        if not user.get("email_verified"):
-            return False, "Verifikasi email terlebih dahulu."
+        user = require_active("siswa", expected_user=pengguna, expected_id=student_id)
+    except PermissionError as exc:
+        return False, str(exc)
+    if not user.get("email_verified"):
+        return False, "Verifikasi email terlebih dahulu."
 
-        status_user = user.get("status")
-        if status_user != "aktif":
-            return False, (
-                "Akun siswa harus disetujui admin terlebih dahulu. "
-                "NIS diterbitkan saat persetujuan akun; setelah akun aktif, "
-                "kamu dapat mendaftar program secara terpisah."
-            )
-
+    try:
         hasil = enrollment_repo.buat_enrollment(
             student_id=session_student_id,
             program_id=program_id,
@@ -115,6 +109,13 @@ def batalkan(enrollment_id: int):
     student_id = pengguna.get("id")
     if type(student_id) is not int or student_id <= 0:
         return False, "Identitas siswa pada sesi tidak valid."
+
+    try:
+        user = require_active("siswa", expected_user=pengguna, expected_id=student_id)
+    except PermissionError as exc:
+        return False, str(exc)
+    if not user.get("email_verified"):
+        return False, "Verifikasi email terlebih dahulu."
 
     try:
         berhasil = enrollment_repo.batalkan_milik_siswa(

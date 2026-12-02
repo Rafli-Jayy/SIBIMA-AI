@@ -16,6 +16,7 @@ Fungsi yang direncanakan:
 from psycopg.rows import dict_row
 
 from app.db import pool
+from app.realtime import commit_and_notify
 
 
 def tambah_program(
@@ -55,7 +56,7 @@ def tambah_program(
             )
             program_id = cur.fetchone()[0]
 
-        conn.commit()
+        commit_and_notify(conn)
 
     return program_id
 
@@ -113,7 +114,7 @@ def ubah_program(program_id: int, **perubahan) -> bool:
 
             ditemukan = cur.fetchone() is not None
 
-        conn.commit()
+        commit_and_notify(conn)
 
     return ditemukan
 
@@ -134,7 +135,7 @@ def tutup_program(program_id: int) -> bool:
 
             ditemukan = cur.fetchone() is not None
 
-        conn.commit()
+        commit_and_notify(conn)
 
     return ditemukan
 
@@ -203,7 +204,7 @@ def tambah_ruang(nama: str, kapasitas: int, aktif: bool = True) -> int:
             )
             ruang_id = cur.fetchone()[0]
 
-        conn.commit()
+        commit_and_notify(conn)
 
     return ruang_id
 
@@ -272,5 +273,5 @@ def ubah_ruang(ruang_id: int, **perubahan) -> bool:
                 (*perubahan.values(), ruang_id),
             )
             ditemukan = cur.fetchone() is not None
-        conn.commit()
+        commit_and_notify(conn)
     return ditemukan

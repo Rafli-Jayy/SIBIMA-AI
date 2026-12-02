@@ -3,6 +3,7 @@
 from psycopg.rows import dict_row
 
 from app.db import pool
+from app.realtime import commit_and_notify
 
 
 def catat(user_id: int | None, aksi: str, detail: str | None = None) -> None:
@@ -15,7 +16,7 @@ def catat(user_id: int | None, aksi: str, detail: str | None = None) -> None:
                 "INSERT INTO activity_logs (user_id, aksi, detail) VALUES (%s, %s, %s);",
                 (user_id, aksi.strip()[:60], (detail or "")[:4000] or None),
             )
-        conn.commit()
+        commit_and_notify(conn)
 
 
 def daftar_terbaru(limit: int = 100, pengguna: str | None = None,

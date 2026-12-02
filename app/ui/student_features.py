@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import partial
+from . import live_refresh as live
 
 from .student_workspace import StudentWorkspace, _name
 from .admin_confirmation import details_pages, empty_state_rows, value, wrap
@@ -10,29 +11,7 @@ from .admin_academic import add_band, add_panel, stat_tile
 
 
 class StudentFeatureWorkspace(StudentWorkspace):
-    async def result(self, title, message, kind='info'):
-        """Visible result is concise; the original message is available on demand."""
-        message = str(message)
-        tone = {'success': 'success', 'error': 'error'}.get(kind, 'warning')
-
-        def preview(w, b):
-            parts = wrap(message, max(1, min(60, w-4)))
-            text = ' '.join(parts[:2]) if len(parts) <= 2 else parts[0]+' '+parts[1]+' …'
-            blocks = []
-            # Avoid the inaccurate Admin-specific "Keputusan tersimpan" shortcut.
-            add_panel(blocks, 'HASIL', lambda cw: [
-                line(s, cw, tone, 'center') for s in wrap(text, cw)[:2]
-            ], min(64,w), b)
-            cw = min(64,w)
-            offset = (w-cw)//2
-            return [[[( '', ' '*offset), *row] for row in page]
-                    for page in paginate_blocks(blocks,b)]
-        while True:
-            action = await self.page(title, [('detail','Detail hasil'),('back','Lanjutkan')], preview, default='back')
-            if action != 'detail':
-                return
-            await self.page('DETAIL HASIL', [('back','Kembali')],
-                lambda w,b: paginate_blocks([[line(t,w,tone)] for t in wrap(message,w)],b))
+    """Use the shared workspace result, form, table and navigation components."""
 
 
 def run_student(controller, user=None):
@@ -43,7 +22,7 @@ def run_student(controller, user=None):
         return None
     if user is not None and user.get('id') != actual.get('id'):
         return None
-    return StudentFeatureWorkspace(_name(actual)).run(controller)
+    return StudentFeatureWorkspace(_name(actual),protect_session=True).run(controller)
 
 
 def fields(row, specs):
@@ -125,6 +104,8 @@ class FeatureController:
         self.view=view
 
     async def read(self,fn,*args,service=False,**kwargs):
+        if live.POLLING.get():
+            return await live.read(fn,*args,service=service,**kwargs)
         try:
             result=await self.view.busy('Memuat data...',partial(fn,*args,**kwargs))
             if service:
@@ -141,6 +122,7 @@ class FeatureController:
             return None
 
     async def mutate(self,fn,*args,service=False,**kwargs):
+        if live.POLLING.get():raise RuntimeError('Mutasi tidak diizinkan selama refresh.')
         try:
             result=await self.view.busy('Memproses tindakan...',partial(fn,*args,**kwargs))
         except Exception as exc:
@@ -159,6 +141,16 @@ class FeatureController:
             lambda w,b:details_pages(sections,w,b,notice=notice,full=True,paired=True),
             default=default)
 
+    async def live_page(self,title,initial,build,loader,*,default=None,stop_when=None):
+        return await live.page(self.view,title,initial,build,lambda:live.quiet(loader),default=default,stop_when=stop_when)
+
+    async def record_detail(self,title,row,loader,key,renderer):
+        getter=key if callable(key) else lambda r:r[key]
+        target=getter(row)
+        async def refresh():
+            return live.find_row(await live.quiet(loader),key,target)
+        return await live.detail(self.view,title,row,refresh,renderer,back='Kembali')
+
     async def details(self,title,sections,*,notice=''):
         return await self.page(title,[('back','Kembali')],sections,notice=notice)
 
@@ -166,24 +158,37 @@ class FeatureController:
         return await self.page(title,[('confirm',label),('back','Batal')],sections,
             notice=notice,default='back') == 'confirm'
 
-    async def pick(self,title,rows,renderer,*,caption='Pilih untuk melihat detail',empty='Belum ada data.',initial=None,key=None):
+    async def pick(self,title,rows,renderer,*,caption='Pilih untuk melihat detail',empty='Belum ada data.',initial=None,key=None,loader=None,live_key=None):
         # Use a screen-local index for records without unique IDs (e.g. absensi).
         # No surrogate UI index is ever passed to a service.
-        keyed=[dict(r,_ui_key=r[key] if key else i) for i,r in enumerate(rows)]
-        selected=await self.view.record_table(title,keyed,key='_ui_key',renderer=renderer,
-            caption=caption,empty=empty,initial=initial)
+        if key is None and live_key is not None and live.table_supported(self.view):
+            try:
+                identities=[live_key(row) for row in rows]
+                if len(identities)==len(set(identities)):key=live_key
+            except (KeyError,TypeError):
+                pass
+        record_key=key if callable(key) else lambda r:r[key]
+        keyed=[dict(r,_ui_key=record_key(r) if key else i) for i,r in enumerate(rows)]
+        async def reload():
+            fresh=await live.quiet(loader)
+            return [dict(r,_ui_key=record_key(r)) for r in fresh]
+        options=dict(key='_ui_key',renderer=renderer,caption=caption,empty=empty,initial=initial)
+        if loader is not None and key is not None:
+            selected=await live.table(self.view,title,keyed,reload,**options)
+        else:
+            selected=await self.view.record_table(title,keyed,**options)
         if selected == 'refresh':
             return 'refresh'
         return next((r for r in keyed if r['_ui_key']==selected),None)
 
     async def browse(self,title,loader,renderer,detail,*,empty='Belum ada data.',
-                     caption='Pilih untuk melihat detail',key=None):
+                     caption='Pilih untuk melihat detail',key=None,live_key=None):
         focus=None
         while True:
             rows=await loader()
             if rows is None:
                 return None
-            row=await self.pick(title,rows,renderer,caption=caption,empty=empty,initial=focus,key=key)
+            row=await self.pick(title,rows,renderer,caption=caption,empty=empty,initial=focus,key=key,loader=loader,live_key=live_key)
             if row == 'refresh':
                 continue
             if row is None:

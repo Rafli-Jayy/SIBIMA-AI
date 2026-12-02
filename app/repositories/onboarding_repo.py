@@ -3,6 +3,7 @@
 from psycopg.rows import dict_row
 
 from app.db import pool
+from app.realtime import commit_and_notify
 
 
 def tolak_siswa_dan_paket(
@@ -75,7 +76,7 @@ def tolak_siswa_dan_paket(
                     "Status akun berubah. Muat ulang antrean konfirmasi."
                 )
 
-        conn.commit()
+        commit_and_notify(conn)
 
     return {
         "user_id": user_id,

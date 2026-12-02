@@ -3,20 +3,12 @@
 import psycopg
 
 from app import session
+from app.services.session_access import require_active
 from app.repositories import billing_repo, user_repo
 
 
 def _pengguna_aktif(role: str) -> dict:
-    current = session.get_user()
-    if not current or current.get("role") != role:
-        raise PermissionError(f"Akses ditolak. Fitur ini khusus {role}.")
-    user_id = current.get("id")
-    if type(user_id) is not int or user_id <= 0:
-        raise PermissionError("Sesi pengguna tidak valid. Silakan login ulang.")
-    pengguna = user_repo.cari_by_id(user_id)
-    if not pengguna or pengguna.get("role") != role or pengguna.get("status") != "aktif":
-        raise PermissionError(f"Akun {role} tidak aktif atau tidak ditemukan.")
-    return pengguna
+    return require_active(role)
 
 
 def buat_tagihan_bulanan() -> dict:
@@ -93,10 +85,10 @@ def _detail_bukti_untuk_sesi(payment_id: int) -> dict:
         raise PermissionError("Sesi pengguna tidak ditemukan. Silakan login ulang.")
     role = current.get("role")
     if role == "admin":
-        _pengguna_aktif("admin")
+        require_active("admin", expected_user=current)
         detail = billing_repo.ambil_bukti_pembayaran(payment_id)
     elif role == "siswa":
-        siswa = _pengguna_aktif("siswa")
+        siswa = require_active("siswa", expected_user=current)
         detail = billing_repo.ambil_bukti_pembayaran(payment_id, student_id=siswa["id"])
     else:
         raise PermissionError("Fitur bukti pembayaran hanya untuk admin atau siswa.")

@@ -74,14 +74,13 @@ class NotificationController(FeatureController):
         while True:
             count=await self.read(self.service.jumlah_notifikasi_belum_dibaca,'siswa')
             if count is None:return
-            def render(w,b):
-                metrics=[('BELUM DIBACA',str(count),'Kotak masuk')]
+            def build(data):
+                metrics=[('BELUM DIBACA',str(data),'Kotak masuk')]
                 note='Arsip pribadi tidak mengubah pengumuman untuk pengguna lain.'
                 if not sync_ok:note+=' Pengingat belum dapat diperbarui.'
-                return metrics_pages(metrics,w,b,note=note)
-            action=await self.view.page('PUSAT NOTIFIKASI',[('inbox','Kotak Masuk'),
-                ('allread','Tandai Semua Dibaca'),('archive','Arsip Saya'),('refresh','Muat ulang'),('back','Kembali')],
-                render,default=focus)
+                return [('inbox','Kotak Masuk'),('allread','Tandai Semua Dibaca'),('archive','Arsip Saya'),('refresh','Muat ulang'),('back','Kembali')],lambda w,b:metrics_pages(metrics,w,b,note=note)
+            action,count=await self.live_page('PUSAT NOTIFIKASI',count,build,
+                lambda:self.read(self.service.jumlah_notifikasi_belum_dibaca,'siswa'),default=focus)
             if action in (None,'back'):return
             if action=='refresh':
                 sync_ok=await self.sync();continue

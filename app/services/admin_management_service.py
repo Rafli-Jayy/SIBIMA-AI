@@ -5,6 +5,7 @@ import secrets
 import psycopg
 
 from app import session
+from app.services.session_access import active_or_none
 from app.repositories import admin_management_repo, user_repo
 from app.utils import security, validators
 from app.utils.exceptions import DataTidakValid
@@ -21,16 +22,7 @@ _ROLE_AKUN = {"admin", "tutor", "siswa"}
 
 
 def _admin_aktif():
-    pengguna = session.get_user() or {}
-    if pengguna.get("role") != "admin" or type(pengguna.get("id")) is not int:
-        return None
-    try:
-        admin = user_repo.cari_by_id(pengguna["id"])
-    except psycopg.Error:
-        return None
-    if not admin or admin.get("role") != "admin" or admin.get("status") != "aktif":
-        return None
-    return admin
+    return active_or_none('admin')
 
 
 def _teks(nilai, label, batas, wajib=True):

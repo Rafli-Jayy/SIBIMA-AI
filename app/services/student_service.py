@@ -3,6 +3,7 @@
 import psycopg
 
 from app import session
+from app.services.session_access import require_active
 from app.repositories import student_repo, user_repo, log_repo
 from app.services import auth_service
 from app.utils.student_validation import validasi_profil
@@ -13,13 +14,7 @@ HARI_VALID = {"senin", "selasa", "rabu", "kamis", "jumat", "sabtu", "minggu"}
 
 
 def _siswa_aktif() -> dict:
-    current = session.get_user() or {}
-    if current.get("role") != "siswa" or type(current.get("id")) is not int:
-        raise PermissionError("Akses ditolak. Silakan login sebagai siswa.")
-    actual = user_repo.cari_by_id(current["id"])
-    if not actual or actual.get("role") != "siswa" or actual.get("status") != "aktif":
-        raise PermissionError("Akun siswa tidak aktif atau sesi sudah tidak berlaku.")
-    return actual
+    return require_active('siswa')
 
 
 def _read(label: str, function, *args, **kwargs):

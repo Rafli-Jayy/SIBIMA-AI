@@ -15,3 +15,5 @@ rapor/
 
 # Invoice PDF yang berisi data pribadi siswa
 /tagihan/
+
+/knowledge/index_verified/

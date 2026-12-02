@@ -3,6 +3,7 @@
 from psycopg.rows import dict_row
 
 from app.db import pool
+from app.realtime import commit_and_notify
 from app.repositories.class_access_sql import AKSES_TERKUNCI_SQL
 from app.repositories.billing_repo import buat_invoice_awal
 
@@ -122,7 +123,7 @@ def buat_enrollment(student_id: int, program_id: int):
                     jumlah=program["harga_bulanan"],
                 )
 
-        conn.commit()
+        commit_and_notify(conn)
 
     return {
         "berhasil": True,
@@ -231,7 +232,7 @@ def set_status(
                 ),
             )
             ditemukan = cur.fetchone() is not None
-        conn.commit()
+        commit_and_notify(conn)
 
     return ditemukan
 
@@ -334,7 +335,7 @@ def batalkan_milik_siswa(enrollment_id: int, student_id: int) -> bool:
                     "UPDATE invoices SET status = 'batal' WHERE enrollment_id = %s AND status = 'belum_dibayar';",
                     (enrollment_id,),
                 )
-        conn.commit()
+        commit_and_notify(conn)
 
     return berhasil
 
@@ -457,7 +458,7 @@ def proses_keputusan_admin(
                     "nama_program": enrollment["nama_program"], "harga_bulanan": enrollment["harga_bulanan"],
                     "invoice": paid[0] if paid else None, "refunds": [],
                 }
-        conn.commit()
+        commit_and_notify(conn)
     return hasil
 
 
@@ -730,7 +731,7 @@ def pindahkan_admin(
                     f"pada program {program_tujuan_id}.",
                 ),
             )
-        conn.commit()
+        commit_and_notify(conn)
 
     if periode_sudah_lunas:
         catatan_tagihan = "Tagihan periode berjalan yang sudah lunas dipertahankan; tidak dibuat tagihan kedua bulan ini."
@@ -896,7 +897,7 @@ def batalkan_admin(enrollment_id: int, processed_by: int, alasan: str | None = N
                  f"Refund simulasi penuh: {len(refund_rows)} transaksi, total {total_refund}. "
                  f"Alasan: {alasan_refund}"),
             )
-        conn.commit()
+        commit_and_notify(conn)
 
     return {
         "berhasil": True,

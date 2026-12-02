@@ -3,6 +3,7 @@
 from psycopg.rows import dict_row
 
 from app.db import pool
+from app.realtime import commit_and_notify
 from app.repositories.class_access_sql import AKSES_TERKUNCI_SQL, ENROLLMENT_TERAKHIR_TERSEDIA_SQL
 
 
@@ -354,5 +355,5 @@ def ubah_profil_siswa(student_id: int, data: dict) -> bool:
                 "INSERT INTO activity_logs (user_id, aksi, detail) VALUES (%s, %s, %s);",
                 (student_id, "PROFIL_SISWA_DIUBAH", "Siswa memperbarui informasi profil."),
             )
-        conn.commit()
+        commit_and_notify(conn)
     return True

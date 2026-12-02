@@ -67,6 +67,9 @@ class RAGKnowledgeTool:
                                            "knowledge/index_verified")
         if self.source_root == self.index_dir or self.source_root in self.index_dir.parents:
             raise ValueError("Indeks RAG tidak boleh berada di bawah folder sumber.")
+        verified_root = (PROJECT_ROOT / "knowledge/verified").resolve()
+        if verified_root in self.source_root.parents:
+            raise ValueError("Sumber teknis wajib memakai seluruh folder verified.")
         self._store = store
         self._api_key = api_key
         self._verified_snapshot_checked = False
@@ -109,6 +112,9 @@ class RAGKnowledgeTool:
             raise PermissionError("Role tidak diizinkan untuk pencarian RAG.")
         if not isinstance(query, str) or not (3 <= len(query.strip()) <= 500):
             raise ValueError("Kueri RAG harus berisi 3–500 karakter.")
+        if self.source_root == (PROJECT_ROOT / "knowledge/verified").resolve() and role != "admin":
+            return {"status": "no_matches", "jumlah": 0, "hasil": [],
+                    "keterangan": "Knowledge teknis tidak tersedia untuk role ini."}
         # Do not echo raw exceptions, documents, paths, or API responses.
         try:
             hits = self._get_store().search(query.strip(), role=role, limit=3)

@@ -10,7 +10,8 @@ from .student_features import (
     metrics_pages, empty_pages, content_pages,
 )
 from .student_workspace import accessible, label
-from .admin_confirmation import value, rupiah, wrap
+from .admin_confirmation import value, rupiah, wrap, details_pages
+from . import live_refresh as live
 from .admin_workspace import line, paginate_blocks
 from .admin_academic import bar_row, add_band, stat_tile
 from .auth_workspace import Field
@@ -199,17 +200,17 @@ class AcademicController(FeatureController):
         while True:
             rows=await self.data(self.service.kelas_saya)
             if rows is None:return
-            current=[x for x in rows if x.get('status') in RUNNING]
-            old=[x for x in rows if x.get('status') not in RUNNING]
-            metrics=[('AKTIF',str(sum(accessible(x) for x in current)),'Dapat diakses'),
-                     ('MENUNGGU',str(sum(x.get('status') in ('menunggu','menunggu_pembayaran') for x in current)),'Pembayaran / Admin'),
-                     ('TERKUNCI',str(sum(x.get('akses_terkunci') is True and x.get('status')=='aktif' for x in current)),'Tagihan H+3')]
-            action=await self.view.page('KELAS SAYA',
-                [('current',f'Kelas berjalan ({len(current)})'),('history',f'Riwayat pendaftaran ({len(old)})'),
-                 ('refresh','Muat ulang'),('back','Kembali ke dashboard')],
-                lambda w,b:metrics_pages(metrics,w,b,note='Pilih kelas untuk melihat rincian.') if rows else
-                    empty_pages('Belum memiliki kelas. Daftar lewat Katalog Program.','Kelas saya',width=w,budget=b),
-                default=focus)
+            def build(data):
+                current=[x for x in data if x.get('status') in RUNNING]
+                old=[x for x in data if x.get('status') not in RUNNING]
+                metrics=[('AKTIF',str(sum(accessible(x) for x in current)),'Dapat diakses'),
+                         ('MENUNGGU',str(sum(x.get('status') in ('menunggu','menunggu_pembayaran') for x in current)),'Pembayaran / Admin'),
+                         ('TERKUNCI',str(sum(x.get('akses_terkunci') is True and x.get('status')=='aktif' for x in current)),'Tagihan H+3')]
+                return [('current',f'Kelas berjalan ({len(current)})'),('history',f'Riwayat pendaftaran ({len(old)})'),
+                     ('refresh','Muat ulang'),('back','Kembali ke dashboard')],lambda w,b:metrics_pages(
+                    metrics,w,b,note='Pilih kelas untuk melihat rincian.') if data else empty_pages(
+                    'Belum memiliki kelas. Daftar lewat Katalog Program.','Kelas saya',width=w,budget=b)
+            action,rows=await self.live_page('KELAS SAYA',rows,build,lambda:self.data(self.service.kelas_saya),default=focus)
             if action in (None,'back'):return
             if action=='refresh':continue
             focus=action
@@ -226,16 +227,24 @@ class AcademicController(FeatureController):
             item=next((x for x in fresh if x.get('enrollment_id')==r.get('enrollment_id')),None)
             if item is None:
                 await self.view.result('KELAS TIDAK TERSEDIA','Daftar kelas telah berubah.','error');return
-            sections=class_sections(item)
-            choices=[]
-            schedules=None
-            if accessible(item):
-                schedules=await self.data(self.service.jadwal_saya,program_id=item['program_id'])
-                if schedules is not None:
+            schedules=await self.data(self.service.jadwal_saya,program_id=item['program_id']) if accessible(item) else None
+            async def reload():
+                fresh=await self.data(self.service.kelas_saya)
+                updated=live.find_row(fresh,'enrollment_id',r['enrollment_id'])
+                slots=await self.data(self.service.jadwal_saya,program_id=updated['program_id']) if accessible(updated) else None
+                return updated,slots
+            def build(data):
+                item,schedules=data
+                sections=class_sections(item)
+                choices=[]
+                if accessible(item) and schedules is not None:
                     choices=[('schedule',f'Jadwal rutin ({len(schedules)})'),('sessions','Riwayat pertemuan & materi')]
                     sections.append(('AKTIVITAS BELAJAR',[('Jadwal rutin',str(len(schedules))+' slot' if schedules else 'Belum dijadwalkan'),
                                                          ('Pertemuan','Lihat laporan Tutor')]))
-            action=await self.page('DETAIL KELAS',choices+[('back','Kembali ke daftar')],sections,notice=class_notice(item))
+                return choices+[('back','Kembali ke daftar')],lambda w,b:details_pages(
+                    sections,w,b,notice=class_notice(item),full=True,paired=True)
+            action,payload=await self.live_page('DETAIL KELAS',(item,schedules),build,reload)
+            item,_=payload
             if action=='schedule' and accessible(item):
                 await self.schedule_list('JADWAL KELAS',item['program_id'])
             elif action=='sessions' and accessible(item):
@@ -245,11 +254,10 @@ class AcademicController(FeatureController):
     async def sessions(self,p):
         async def load():return await self.data(self.service.pertemuan_saya,p['program_id'])
         async def detail(r):
-            sections=session_sections(r)
-            await self.view.page('DETAIL PERTEMUAN',[('back','Kembali')],
-                lambda w,b:content_pages([sections[0]],[
-                    ('TOPIK',r.get('topik') or 'Belum dilaporkan Tutor'),
-                    ('RINGKASAN',r.get('ringkasan') or 'Belum dilaporkan Tutor')],w,b))
+            await self.record_detail('DETAIL PERTEMUAN',r,load,'session_id',
+                lambda row,w,b:content_pages([session_sections(row)[0]],[
+                    ('TOPIK',row.get('topik') or 'Belum dilaporkan Tutor'),
+                    ('RINGKASAN',row.get('ringkasan') or 'Belum dilaporkan Tutor')],w,b))
         await self.browse('PERTEMUAN TERCATAT',load,SESSIONS,detail,key='session_id',
             caption='Laporan Tutor · maks. 50 terbaru',empty='Belum ada laporan pertemuan dari Tutor.')
 
@@ -277,21 +285,25 @@ class AcademicController(FeatureController):
             if enroll is None:return
             rows=await self.data(self.service.jadwal_saya)
             if rows is None:return
-            active=[r for r in enroll if accessible(r)]
-            active_ids={r['program_id'] for r in active}
-            rows=[r for r in rows if r.get('program_id') in active_ids]
-            day=HARI[date.today().weekday()]
-            today=[r for r in rows if r.get('hari')==day]
-            missing=[r for r in active if r.get('program_id') not in {s.get('program_id') for s in rows}]
-            def render(w,b):
-                if not rows:
-                    return empty_pages(self.schedule_empty(kondisi_jadwal_siswa(enroll,rows)), 'Jadwal rutin',width=w,budget=b)
-                return metrics_pages([('HARI INI',str(len(today)),'Slot rutin'),('MINGGUAN',str(len(rows)),'Slot rutin'),
-                    ('BELUM ADA JADWAL',str(len(missing)),'Kelas aktif')],w,b,
-                    note='Jadwal rutin bukan bukti pertemuan terlaksana.')
-            action=await self.view.page('JADWAL SAYA',
-                [('today','Jadwal hari ini'),('week','Jadwal mingguan'),('program','Filter berdasarkan program'),
-                 ('refresh','Muat ulang'),('back','Kembali ke dashboard')],render,default=focus)
+            async def reload():
+                return await self.data(self.service.kelas_saya),await self.data(self.service.jadwal_saya)
+            def build(data):
+                enroll,rows=data
+                active=[r for r in enroll if accessible(r)]
+                active_ids={r['program_id'] for r in active}
+                rows=[r for r in rows if r.get('program_id') in active_ids]
+                day=HARI[date.today().weekday()]
+                today=[r for r in rows if r.get('hari')==day]
+                missing=[r for r in active if r.get('program_id') not in {slot.get('program_id') for slot in rows}]
+                def render(w,b):
+                    if not rows:
+                        return empty_pages(self.schedule_empty(kondisi_jadwal_siswa(enroll,rows)), 'Jadwal rutin',width=w,budget=b)
+                    return metrics_pages([('HARI INI',str(len(today)),'Slot rutin'),('MINGGUAN',str(len(rows)),'Slot rutin'),
+                        ('BELUM ADA JADWAL',str(len(missing)),'Kelas aktif')],w,b,
+                        note='Jadwal rutin bukan bukti pertemuan terlaksana.')
+                return [('today','Jadwal hari ini'),('week','Jadwal mingguan'),('program','Filter berdasarkan program'),
+                     ('refresh','Muat ulang'),('back','Kembali ke dashboard')],render
+            action,_=await self.live_page('JADWAL SAYA',(enroll,rows),build,reload,default=focus)
             if action in (None,'back'):return
             if action=='refresh':continue
             focus=action
@@ -321,16 +333,33 @@ class AcademicController(FeatureController):
             rows=[x for x in rows if x.get('program_id') in active]
             day=HARI[date.today().weekday()] if today_only else None
             visible=[x for x in rows if day is None or x.get('hari')==day]
+            async def reload_data():
+                roster=await self.data(self.service.kelas_saya)
+                if program_id is not None:roster=[x for x in roster if x.get('program_id')==program_id]
+                slots=await self.data(self.service.jadwal_saya,program_id=program_id)
+                allowed={x['program_id'] for x in roster if accessible(x)}
+                return roster,[x for x in slots if x.get('program_id') in allowed]
+            def visible_rows(payload):
+                current_day=HARI[date.today().weekday()] if today_only else None
+                return [x for x in payload[1] if current_day is None or x.get('hari')==current_day]
+            async def reload_visible():
+                return visible_rows(await reload_data())
+
             message=self.schedule_empty(kondisi_jadwal_siswa(enroll,rows,day))
             nxt=jadwal_rutin_terdekat(rows) if not visible and rows else None
             if nxt:
                 dt,item=nxt
                 # Keep the empty card concise, but allow a full next-slot detail.
-                action=await self.page(title,[('next','Lihat jadwal mingguan'),('refresh','Muat ulang'),('back','Kembali')],
-                    [('HARI INI',[('Status',message)]),
-                     ('JADWAL BERIKUTNYA (PERKIRAAN)',[('Tanggal',_tanggal(dt)),('Program',value(item,'nama_program')),
-                       ('Jam',jam_jadwal(item)),('Tutor',value(item,'nama_tutor'))])],
-                    notice='Perkiraan jadwal rutin; bukan sesi yang terkonfirmasi.')
+                def build(data):
+                    dt,item=jadwal_rutin_terdekat(data[1])
+                    msg=self.schedule_empty(kondisi_jadwal_siswa(data[0],data[1],HARI[date.today().weekday()] if today_only else None))
+                    sections=[('HARI INI',[('Status',msg)]),
+                         ('JADWAL BERIKUTNYA (PERKIRAAN)',[('Tanggal',_tanggal(dt)),('Program',value(item,'nama_program')),
+                           ('Jam',jam_jadwal(item)),('Tutor',value(item,'nama_tutor'))])]
+                    return [('next','Lihat jadwal mingguan'),('refresh','Muat ulang'),('back','Kembali')],lambda w,b:details_pages(
+                        sections,w,b,notice='Perkiraan jadwal rutin; bukan sesi yang terkonfirmasi.',full=True,paired=True)
+                action,_=await self.live_page(title,(enroll,rows),build,reload_data,
+                    stop_when=lambda data:bool(visible_rows(data)) or not jadwal_rutin_terdekat(data[1]))
                 if action=='next':
                     await self.schedule_list('JADWAL MINGGUAN',program_id)
                     continue
@@ -340,7 +369,7 @@ class AcademicController(FeatureController):
                         for x in enroll if accessible(x))
             caption='Jadwal rutin · pilih detail'
             if missing:caption+=f' · {missing} kelas belum dijadwalkan'
-            r=await self.pick(title,visible,SCHEDULE,caption=caption,empty=message,initial=focus,key='schedule_id')
+            r=await self.pick(title,visible,SCHEDULE,caption=caption,empty=message,initial=focus,key='schedule_id',loader=reload_visible)
             if r=='refresh':continue
             if r is None:return
             focus=r['_ui_key']
@@ -349,7 +378,13 @@ class AcademicController(FeatureController):
                 ok,sessions=await self.view.busy('Memuat laporan Tutor...',self.service.pertemuan_saya,r['program_id'])
                 if not ok:sessions=None
             except Exception:sessions=None
-            await self.details('DETAIL JADWAL',schedule_sections(r,sessions,enroll))
+            async def reload_detail():
+                roster,slots=await reload_data()
+                slot=live.find_row(slots,'schedule_id',r['schedule_id'])
+                return slot,await self.data(self.service.pertemuan_saya,slot['program_id']),roster
+            await self.live_page('DETAIL JADWAL',(r,sessions,enroll),
+                lambda data:([('back','Kembali')],lambda w,b:details_pages(
+                    schedule_sections(*data),w,b,full=True,paired=True)),reload_detail)
 
     async def attendance(self):
         p=await self.program()
@@ -357,10 +392,12 @@ class AcademicController(FeatureController):
         while True:
             summaries=await self.data(self.service.rekap_absensi,p['program_id'])
             if summaries is None:return
-            summary=next((x for x in summaries if x.get('enrollment_id')==p.get('enrollment_id')),None)
-            action=await self.view.page('ABSENSI · '+p['nama_program'],[
-                ('history','Riwayat per pertemuan'),('refresh','Muat ulang'),('back','Kembali')],
-                lambda w,b:attendance_pages(summary,w,b))
+            def get_summary(data):
+                return next((x for x in data if x.get('enrollment_id')==p.get('enrollment_id')),None)
+            action,summaries=await self.live_page('ABSENSI · '+p['nama_program'],summaries,lambda data:([
+                ('history','Riwayat per pertemuan'),('refresh','Muat ulang'),('back','Kembali')],lambda w,b:attendance_pages(get_summary(data),w,b)),
+                lambda:self.data(self.service.rekap_absensi,p['program_id']))
+            summary=get_summary(summaries)
             if action in (None,'back'):return
             if action=='refresh':continue
             async def load():return await self.data(self.service.riwayat_absensi,p['program_id'])
@@ -370,7 +407,7 @@ class AcademicController(FeatureController):
                     ('Status sesi',_label_status_sesi(r.get('status_pertemuan')))]),
                     ('CATATAN',fields(r,[('Topik','topik'),('Keterangan','keterangan')]))])
             await self.browse('RIWAYAT ABSENSI',load,ATTENDANCE,detail,empty='Belum ada absensi yang dicatat Tutor.',
-                caption='Sesi dalam proses belum final')
+                caption='Sesi dalam proses belum final',live_key=lambda row:(row['enrollment_id'],row.get('tanggal'),row.get('pertemuan_ke')))
 
     async def grades(self):
         p=await self.program()
@@ -378,17 +415,20 @@ class AcademicController(FeatureController):
         while True:
             summaries=await self.data(self.service.ringkasan_nilai,p['program_id'])
             if summaries is None:return
-            summary=next((x for x in summaries if x.get('enrollment_id')==p.get('enrollment_id')),None)
-            action=await self.view.page('NILAI & RAPOR · '+p['nama_program'],[
-                ('detail','Rincian nilai'),('txt','Cetak rapor TXT'),('refresh','Muat ulang'),('back','Kembali')],
-                lambda w,b:grade_pages(summary,w,b))
+            def get_summary(data):
+                return next((x for x in data if x.get('enrollment_id')==p.get('enrollment_id')),None)
+            action,summaries=await self.live_page('NILAI & RAPOR · '+p['nama_program'],summaries,lambda data:([
+                ('detail','Rincian nilai'),('txt','Cetak rapor TXT'),('refresh','Muat ulang'),('back','Kembali')],lambda w,b:grade_pages(get_summary(data),w,b)),
+                lambda:self.data(self.service.ringkasan_nilai,p['program_id']))
+            summary=get_summary(summaries)
             if action in (None,'back'):return
             if action=='refresh':continue
             async def load():return await self.data(self.service.detail_nilai,p['program_id'])
             if action=='detail':
                 async def detail(r):
-                    await self.details('DETAIL NILAI',[('PENILAIAN',fields(r,[('Judul','judul'),('Jenis','jenis'),('Tutor','nama_tutor')])+[
-                        ('Tanggal',_tanggal(r.get('tanggal'))),('Nilai',_nilai(r.get('nilai'),2))])])
+                    await self.record_detail('DETAIL NILAI',r,load,'grade_id',lambda row,w,b:details_pages(
+                        [('PENILAIAN',fields(row,[('Judul','judul'),('Jenis','jenis'),('Tutor','nama_tutor')])+[
+                        ('Tanggal',_tanggal(row.get('tanggal'))),('Nilai',_nilai(row.get('nilai'),2))])],w,b,full=True,paired=True))
                 await self.browse('RINCIAN NILAI',load,GRADES,detail,key='grade_id',empty='Belum ada rincian nilai.')
             elif action=='txt':
                 if not summary:
@@ -416,19 +456,22 @@ class AcademicController(FeatureController):
         if not p:return
         async def load():return await self.data(self.service.catatan_materi,p['program_id'])
         async def detail(r):
-            meta=[('PERTEMUAN',fields(r,[('Tutor','nama_tutor'),('Program','nama_program')])+[
-                ('Tanggal',_tanggal(r.get('tanggal'))),('Pertemuan',str(r.get('pertemuan_ke') or '—'))])]
-            await self.view.page('DETAIL CATATAN MATERI',[('back','Kembali')],
-                lambda w,b:content_pages(meta,[('TOPIK',r.get('topik')),('RINGKASAN MATERI',r.get('ringkasan'))],w,b))
+            def render(row,w,b):
+                meta=[('PERTEMUAN',fields(row,[('Tutor','nama_tutor'),('Program','nama_program')])+[
+                    ('Tanggal',_tanggal(row.get('tanggal'))),('Pertemuan',str(row.get('pertemuan_ke') or '—'))])]
+                return content_pages(meta,[('TOPIK',row.get('topik')),('RINGKASAN MATERI',row.get('ringkasan'))],w,b)
+            await self.record_detail('DETAIL CATATAN MATERI',r,load,'session_id',render)
         await self.browse('CATATAN MATERI',load,MATERIALS,detail,key='session_id',empty='Belum ada catatan materi dari Tutor.')
 
     async def profile(self):
         while True:
             p=await self.data(self.service.profil_saya)
             if p is None:return
-            sections=[('IDENTITAS AKUN',fields(p,[('Nama lengkap','nama_lengkap'),('Username','username'),('Email','email'),('NIS','nis'),('Status akun','status')])),
-                      ('PROFIL SISWA',fields(p,[('Jenjang','jenjang'),('Sekolah','sekolah'),('Nomor HP','no_hp'),('Nama wali','nama_wali')]))]
-            action=await self.page('PROFIL SAYA',[('edit','Lengkapi / ubah profil'),('password','Ganti password'),('refresh','Muat ulang'),('back','Kembali')],sections)
+            def build(data):
+                sections=[('IDENTITAS AKUN',fields(data,[('Nama lengkap','nama_lengkap'),('Username','username'),('Email','email'),('NIS','nis'),('Status akun','status')])),
+                      ('PROFIL SISWA',fields(data,[('Jenjang','jenjang'),('Sekolah','sekolah'),('Nomor HP','no_hp'),('Nama wali','nama_wali')]))]
+                return [('edit','Lengkapi / ubah profil'),('password','Ganti password'),('refresh','Muat ulang'),('back','Kembali')],lambda w,b:details_pages(sections,w,b,full=True,paired=True)
+            action,p=await self.live_page('PROFIL SAYA',p,build,lambda:self.data(self.service.profil_saya))
             if action in (None,'back'):return
             if action=='edit':
                 data={}

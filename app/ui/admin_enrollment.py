@@ -1,6 +1,8 @@
 """UI-003B: single-screen enrollment administration, existing services only."""
 from __future__ import annotations
 
+from . import live_refresh as live
+
 from decimal import Decimal, InvalidOperation
 
 from .admin_confirmation import ConfirmationWorkspace, Field, value, rupiah, details_pages
@@ -234,10 +236,17 @@ class EnrollmentController:
                      and previous[k]!=summary[k]}
             if summary is not None:
                 previous=summary
-            action=await view.page('MANAJEMEN PENDAFTARAN',[
+            current=summary
+            def build(data):
+                nonlocal current
+                diff=changed if data is summary else live.changed(current,data)&keys
+                current=data
+                return [
                 ('list','Daftar Pendaftaran'),('move','Pindahkan Siswa'),('cancel','Batalkan Pendaftaran'),
-                ('refresh','Muat ulang'),('back','Kembali ke Prioritas')],
-                lambda w,b:dashboard_pages(summary,w,b,changed),default=focus)
+                ('refresh','Muat ulang'),('back','Kembali ke Prioritas')],lambda w,b:dashboard_pages(data,w,b,diff)
+            action,summary=await live.page(view,'MANAJEMEN PENDAFTARAN',summary,build,
+                lambda:live.admin_read(self.is_admin,self.summary),default=focus)
+            if summary is not None:previous=summary
             if action in (None,'back'):
                 return
             if action=='list':
@@ -285,7 +294,8 @@ class EnrollmentController:
                                          status,program_id,service=True)
                 if records is None:
                     break
-                selected=await view.record_table('DAFTAR PENDAFTARAN',records,key='enrollment_id',
+                selected=await live.table(view,'DAFTAR PENDAFTARAN',records,
+                    lambda:live.admin_read(self.is_admin,self.list_enrollments,status,program_id,service=True),key='enrollment_id',
                     renderer=enrollment_row,caption=f'{STATUS_LABELS.get(status,"Semua status")} · {program_name}',
                     empty='Tidak ada pendaftaran sesuai filter.',filter_action=True,initial=selected_id)
                 if selected=='filter':
@@ -298,8 +308,9 @@ class EnrollmentController:
                 selected_id=selected
                 detail=await self._read(view,'Memuat detail...',self.load_detail,selected,service=True)
                 if detail is not None:
-                    await view.page('DETAIL PENDAFTARAN',[('back','Kembali ke daftar')],
-                        lambda w,b:details_pages(detail_sections(detail),w,b,full=True,paired=True))
+                    await live.detail(view,'DETAIL PENDAFTARAN',detail,
+                        lambda:live.admin_read(self.is_admin,self.load_detail,selected,service=True),
+                        lambda data,w,b:details_pages(detail_sections(data),w,b,full=True,paired=True))
 
     async def _choose_enrollment(self,view,statuses,title):
         while self.is_admin():
@@ -427,5 +438,5 @@ def menu_pendaftaran_admin():
     if not session.punya_role('admin'):
         return
     user=session.get_user() or {}
-    ConfirmationWorkspace(user.get('nama_lengkap') or user.get('username') or 'Admin').run(
+    ConfirmationWorkspace(user.get('nama_lengkap') or user.get('username') or 'Admin',protect_session=True).run(
         build_enrollment_controller().run)

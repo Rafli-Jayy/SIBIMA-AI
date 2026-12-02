@@ -128,7 +128,8 @@ class DataRenderTests(unittest.TestCase):
                              jadwal_hari_ini_admin=Mock(return_value=SCHEDULE))
         module=SimpleNamespace(admin_dashboard_repo=repo)
         with patch.dict(sys.modules,{'app.repositories':module}):
-            snapshot=load_snapshot()
+            with patch('app.session.verify'):
+                snapshot=load_snapshot()
         self.assertIsNone(snapshot.summary)
         self.assertEqual(snapshot.schedule,SCHEDULE)
         repo.ringkasan_admin.assert_called_once_with()
@@ -319,10 +320,11 @@ class KeyboardTests(unittest.TestCase):
             return lambda *a,**kw: events.append(code)
         session=SimpleNamespace(punya_role=lambda role:role=='admin',
                                 get_user=lambda:{'nama_lengkap':'Admin'},
+                                verify=lambda role:{'nama_lengkap':'Admin'},
                                 logout=action('logout'))
         nav_factory=Mock(return_value=SimpleNamespace(choose=routes,previous=Snapshot(SUMMARY,SCHEDULE)))
         env=dict(AdminDashboardNavigator=nav_factory,
-                 session=session,bersihkan_layar=lambda:None,sukses=lambda *a:None,
+                 session=session,bersihkan_layar=lambda:None,sukses=lambda *a:None,show_logout=lambda:None,show_session_notice=lambda *a:None,
                  peringatan=lambda *a:None,MENU_ADMIN=[],
                  menu_konfirmasi=action('konfirmasi'),menu_program_ruang=action('program'),
                  menu_pendaftaran_admin=action('pendaftaran'),menu_jadwal_admin=action('jadwal'),

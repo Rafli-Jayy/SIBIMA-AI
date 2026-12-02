@@ -1,6 +1,8 @@
 """UI-003D: one workspace for all Prioritas modules, no business writes here."""
 from __future__ import annotations
 
+from . import live_refresh as live
+
 from .admin_workspace import Snapshot, changed_metrics, priority_pages
 from .admin_confirmation import ConfirmationWorkspace, build_confirmation_controller
 from .admin_enrollment import build_enrollment_controller
@@ -44,9 +46,18 @@ class PriorityController:
                 self.previous=snapshot
             if not self.is_admin():
                 return
-            action=await view.page('PUSAT PRIORITAS',[
-                *ROUTES,('refresh','Muat ulang'),('back','Kembali ke dashboard')],
-                lambda w,b:priority_pages(snapshot,w,b,changed),default=focus)
+            async def reload():
+                current=self._snapshot(await live.admin_read(self.is_admin,self.summary))
+                if current.summary is None:raise live.Unavailable()
+                return current
+            current=snapshot
+            def build(data):
+                nonlocal current
+                diff=changed if data is snapshot else changed_metrics(current,data)
+                current=data
+                return [*ROUTES,('refresh','Muat ulang'),('back','Kembali ke dashboard')],lambda w,b:priority_pages(data,w,b,diff)
+            action,snapshot=await live.page(view,'PUSAT PRIORITAS',snapshot,build,reload,default=focus)
+            if snapshot.summary is not None:self.previous=snapshot
             if action in (None,'back') or not self.is_admin():
                 return
             if action=='refresh':
@@ -76,4 +87,4 @@ def menu_prioritas_admin(*,previous=None):
         is_admin=lambda:session.punya_role('admin'),
         previous=previous,
     )
-    return ConfirmationWorkspace(user.get('nama_lengkap') or user.get('username') or 'Admin').run(controller.run)
+    return ConfirmationWorkspace(user.get('nama_lengkap') or user.get('username') or 'Admin',protect_session=True).run(controller.run)

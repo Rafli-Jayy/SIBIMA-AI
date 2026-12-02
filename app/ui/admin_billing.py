@@ -1,6 +1,8 @@
 """UI-003C: Admin billing workspace, using existing simulation services only."""
 from __future__ import annotations
 
+from . import live_refresh as live
+
 from datetime import date, datetime
 
 from .admin_confirmation import ConfirmationWorkspace, details_pages, value, rupiah
@@ -277,12 +279,20 @@ class BillingController:
                      and previous[k]!=summary[k]}
             if summary is not None:
                 previous=summary
-            action=await view.page('PUSAT PEMBAYARAN',[
+            current=summary
+            def build(data):
+                nonlocal current
+                diff=changed if data is summary else live.changed(current,data)&keys
+                current=data
+                return [
                 ('monthly','Buat Tagihan Bulanan'),('invoices','Daftar Tagihan'),
                 ('overdue','Daftar Tunggakan'),('history','Riwayat Pembayaran'),
                 ('pdf','Unduh Bukti PDF'),('email','Kirim Bukti via Email'),
-                ('refresh','Muat ulang'),('back','Kembali ke Prioritas')],
-                lambda w,b:dashboard_pages(summary,w,b,changed),default=focus)
+                ('refresh','Muat ulang'),('back','Kembali ke Prioritas')],lambda w,b:dashboard_pages(data,w,b,diff)
+            action,summary=await live.page(view,'PUSAT PEMBAYARAN',summary,build,
+                lambda:live.admin_read(self.is_admin,self.summary),default=focus)
+            if summary is not None:previous=summary
+            self.today=summary.get('tanggal_db') if summary else None
             if action in (None,'back'):
                 return
             if action=='monthly':
@@ -349,7 +359,8 @@ class BillingController:
             if rows is None:
                 return
             caption='Belum lunas · Lewat jatuh tempo' if overdue else INVOICE_LABELS.get(status,'Semua status')
-            selected=await view.record_table('DAFTAR TUNGGAKAN' if overdue else 'DAFTAR TAGIHAN',rows,
+            selected=await live.table(view,'DAFTAR TUNGGAKAN' if overdue else 'DAFTAR TAGIHAN',rows,
+                lambda:live.admin_read(self.is_admin,self.invoices,status,overdue),
                 key='invoice_id',renderer=lambda w,item=None,selected=False:invoice_row(
                     w,item,selected,today=self.today,overdue=overdue),
                 caption=limited_caption(caption,rows),empty='Tidak ada tagihan sesuai kriteria.',
@@ -367,9 +378,10 @@ class BillingController:
             if item is None:
                 return
             initial=selected
-            await view.page('DETAIL TAGIHAN',[('back','Kembali ke daftar')],
-                lambda w,b:details_pages(invoice_sections(item,self.today,overdue=overdue),
-                                         w,b,full=True,paired=True))
+            async def refresh_detail():
+                return live.find_row(await live.admin_read(self.is_admin,self.invoices,status,overdue),'invoice_id',selected)
+            await live.detail(view,'DETAIL TAGIHAN',item,refresh_detail,
+                lambda data,w,b:details_pages(invoice_sections(data,self.today,overdue=overdue),w,b,full=True,paired=True))
 
     async def _payment_filter(self,view,status):
         choices=[('all','Semua status')]+list(PAYMENT_LABELS.items())+[('back','Kembali')]
@@ -384,7 +396,10 @@ class BillingController:
             if records is None:
                 return
             rows=[x for x in records if status is None or x.get('payment_status')==status]
-            selected=await view.record_table('RIWAYAT PEMBAYARAN',rows,key='payment_id',renderer=payment_row,
+            async def reload():
+                data=await live.admin_read(self.is_admin,self.history)
+                return [x for x in data if status is None or x.get('payment_status')==status]
+            selected=await live.table(view,'RIWAYAT PEMBAYARAN',rows,reload,key='payment_id',renderer=payment_row,
                 caption=limited_caption(PAYMENT_LABELS.get(status,'Semua status')+' · Urutan terbaru',records),
                 empty='Tidak ada transaksi sesuai filter.',filter_action=True,initial=initial)
             if selected=='filter':
@@ -399,8 +414,10 @@ class BillingController:
             if item is None:
                 return
             initial=selected
-            await view.page('DETAIL PEMBAYARAN',[('back','Kembali ke riwayat')],
-                lambda w,b:details_pages(transaction_sections(item),w,b,full=True,paired=True))
+            async def refresh_detail():
+                return live.find_row(await live.admin_read(self.is_admin,self.history),'payment_id',selected)
+            await live.detail(view,'DETAIL PEMBAYARAN',item,refresh_detail,
+                lambda data,w,b:details_pages(transaction_sections(data),w,b,full=True,paired=True),back='Kembali ke riwayat')
 
     async def receipt_flow(self,view,*,email=False):
         initial=None
@@ -517,5 +534,5 @@ def menu_pembayaran_admin():
     if not session.punya_role('admin'):
         return
     user=session.get_user() or {}
-    ConfirmationWorkspace(user.get('nama_lengkap') or user.get('username') or 'Admin').run(
+    ConfirmationWorkspace(user.get('nama_lengkap') or user.get('username') or 'Admin',protect_session=True).run(
         build_billing_controller().run)

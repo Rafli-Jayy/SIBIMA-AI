@@ -158,7 +158,7 @@ class NavigationTests(unittest.IsolatedAsyncioTestCase):
 
 class KeyboardTests(unittest.TestCase):
     def test_real_student_workspace_menu_and_refresh(self):
-        for keys,expected in [('\r','katalog'),('\x1b[A\r','logout'),('r','refresh'),('\x1b[B'*8+'\r','ai')]:
+        for keys,expected in [('\r','katalog'),('\x1b[A\r','logout'),('\x1b[B'*10+'\r','refresh'),('\x1b[B'*8+'\r','ai')]:
             c=StudentDashboardNavigator(load=Mock(return_value=fixture()))
             with create_pipe_input() as inp:
                 view=StudentWorkspace('Aulia Rahma',input=inp,output=Output(38,108),motion_enabled=False)
@@ -214,10 +214,10 @@ class IntegrationTests(unittest.TestCase):
         def record(k):return lambda *a,**kw:calls.append(k)
         navigator=Mock()
         navigator.run.side_effect=seq
-        session=SimpleNamespace(logout=record('logout'))
+        session=SimpleNamespace(logout=record('logout'),verify=lambda role:USER)
         env=self.build('jalankan',StudentDashboardNavigator=Mock(return_value=navigator),
              _pengguna_siswa=lambda:USER,_ambil_pendaftaran=Mock(return_value=[A]),
-             psycopg=SimpleNamespace(Error=OSError),session=session,gagal=Mock(),sukses=Mock(),_jeda=Mock(),
+             psycopg=SimpleNamespace(Error=OSError),session=session,gagal=Mock(),sukses=Mock(),_jeda=Mock(),show_logout=Mock(),show_session_notice=Mock(),
              menu_katalog=record('katalog'),
              menu_siswa_academic=SimpleNamespace(menu_kelas_saya=record('pendaftaran'),menu_jadwal_saya=record('jadwal'),
                  menu_absensi_siswa=record('absensi'),menu_nilai_rapor=record('nilai'),
@@ -250,7 +250,7 @@ class IntegrationTests(unittest.TestCase):
             env=self.build('_jalankan_onboarding',user_repo=SimpleNamespace(cari_by_id=Mock(return_value=actual)),
                 enrollment_repo=SimpleNamespace(enrollment_siswa=Mock(return_value=[])),session=sess,
                 pilih_onboarding_siswa=opts,tampilkan_status_akun=show,psycopg=SimpleNamespace(Error=OSError),
-                sukses=Mock(),_jeda=Mock())
+                sukses=Mock(),_jeda=Mock(),show_logout=Mock(),show_session_notice=Mock())
             self.assertFalse(env['_jalankan_onboarding'](pending))
             sess.logout.assert_called_once()
             if actual['status']=='ditolak':

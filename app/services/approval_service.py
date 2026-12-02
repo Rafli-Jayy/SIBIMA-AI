@@ -3,6 +3,7 @@
 import psycopg
 
 from app import session
+from app.services.session_access import active_or_none
 from app.repositories import (
     user_repo,
     profile_repo,
@@ -13,23 +14,7 @@ from app.services import email_service, invoice_email_service
 
 
 def _admin_aktif():
-    """Pastikan pengguna yang sedang login adalah admin aktif."""
-    pengguna = session.get_user()
-    if pengguna is None or pengguna.get("role") != "admin":
-        return None
-
-    admin_id = pengguna.get("id")
-    if type(admin_id) is not int:
-        return None
-
-    admin = user_repo.cari_by_id(admin_id)
-    if (
-        admin is None
-        or admin.get("role") != "admin"
-        or admin.get("status") != "aktif"
-    ):
-        return None
-    return admin
+    return active_or_none('admin')
 
 
 def setujui_akun(user_id: int):

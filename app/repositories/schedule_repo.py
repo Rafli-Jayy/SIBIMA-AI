@@ -8,6 +8,7 @@ pemeriksaan awal untuk memberikan pesan yang lebih ramah di CLI.
 from psycopg.rows import dict_row
 
 from app.db import pool
+from app.realtime import commit_and_notify
 
 HARI_VALID = ("senin", "selasa", "rabu", "kamis", "jumat", "sabtu", "minggu")
 
@@ -260,7 +261,7 @@ def buat_jadwal(
                 """,
                 (admin_id, f"schedule_id={jadwal_id}; program_id={program_id}; tutor_id={tutor_id}; room_id={room_id}; hari={hari}"),
             )
-        conn.commit()
+        commit_and_notify(conn)
     return jadwal_id
 
 
@@ -301,7 +302,7 @@ def ubah_jadwal(jadwal_id: int, *, data: dict, admin_id: int) -> bool:
                 "INSERT INTO activity_logs (user_id, aksi, detail) VALUES (%s, 'JADWAL_DIUBAH', %s);",
                 (admin_id, f"schedule_id={jadwal_id}; fields={','.join(perubahan.keys())}"),
             )
-        conn.commit()
+        commit_and_notify(conn)
     return True
 
 
@@ -332,5 +333,5 @@ def nonaktifkan_jadwal(jadwal_id: int, *, admin_id: int) -> bool:
                 "INSERT INTO activity_logs (user_id, aksi, detail) VALUES (%s, 'JADWAL_DINONAKTIFKAN', %s);",
                 (admin_id, f"schedule_id={jadwal_id}"),
             )
-        conn.commit()
+        commit_and_notify(conn)
     return True

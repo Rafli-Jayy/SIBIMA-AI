@@ -12,6 +12,7 @@ from typing import Callable
 
 from prompt_toolkit.application import Application, get_app
 from prompt_toolkit.clipboard import DummyClipboard
+from prompt_toolkit.data_structures import Point
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.history import DummyHistory
 from prompt_toolkit.key_binding import KeyBindings
@@ -26,6 +27,8 @@ from prompt_toolkit.utils import get_cwidth
 from .auth_copy import concise_message
 
 from .auth_motion import AuthMotion, FRAME_SECONDS, INTRO_SECONDS, SUCCESS_SECONDS, LOGO
+
+BUSY_DELAY = 0.12
 
 STYLE = Style.from_dict({
     'brand':'#67d4e8 bold', 'title':'#e2e8f0 bold', 'muted':'#94a3b8',
@@ -95,10 +98,26 @@ class Field:
 
 
 class ActionButton(Button):
+    def __init__(self, *args, available_width=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.available_width = available_width
+        self.base_width = self.width
+        if available_width is not None:
+            self.window.width = lambda: Dimension.exact(self._button_width())
+
+    def _button_width(self):
+        return max(1, min(self.base_width, self.available_width())) if self.available_width else self.base_width
+
     def _get_text_fragments(self):
         self.left_symbol = '❯ ' if get_app().layout.has_focus(self) else '  '
         self.right_symbol = ' '
-        return super()._get_text_fragments()
+        self.width = self._button_width()
+        original = self.text
+        try:
+            self.text = fit_line(original, max(0,self.width-3))
+            return super()._get_text_fragments()
+        finally:
+            self.text = original
 
 
 class AuthWorkspace:
@@ -114,6 +133,7 @@ class AuthWorkspace:
         self.index = 0
         self.choices = []
         self.form_fields = {}
+        self.busy_visible = False
         kb = KeyBindings()
         menu = Condition(lambda: self.mode == 'menu')
         form = Condition(lambda: self.mode == 'form')
@@ -277,7 +297,10 @@ class AuthWorkspace:
                                   prefix+fit_line(label,choice_width()-2)+'\n'))
             return fragments
 
-        control = FormattedTextControl(rows, focusable=True, show_cursor=False)
+        # A real cursor position (hidden visually) lets ScrollablePane follow
+        # the selection when the menu is taller than the terminal.
+        control = FormattedTextControl(rows, focusable=True, show_cursor=False,
+                                       get_cursor_position=lambda:Point(x=0,y=self.index))
         self.control = control
         choice_window = Window(control,wrap_lines=False,height=len(choices),align=WindowAlign.LEFT,
                                width=lambda:Dimension.exact(choice_width()))
@@ -336,8 +359,9 @@ class AuthWorkspace:
             areas[f.key] = area
             # Semua form: label dan input berurutan, tanpa spacer antarkolom.
             parts.extend([self._field_label(f.label,area),area])
-        parts.extend([Window(height=lambda: Dimension.exact(1 if self.app.output.get_size().rows >= 18 else 0)), ActionButton(submit_label,handler=submit,width=22),
-                      ActionButton('Kembali',handler=back,width=22)])
+        parts.extend([Window(height=lambda: Dimension.exact(1 if self.app.output.get_size().rows >= 18 else 0)),
+                      ActionButton(submit_label,handler=submit,width=22,available_width=self._content_width),
+                      ActionButton('Kembali',handler=back,width=22,available_width=self._content_width)])
         self.form_fields = areas
         try:
             return await self._prepare(
@@ -350,14 +374,16 @@ class AuthWorkspace:
                     areas[f.key].buffer.reset()
             self.form_fields = {}
 
-    async def message(self, title, content, *, kind='info', auto=False):
+    async def message(self, title, content, *, kind='info', auto=False, action_label=None, auto_when_static=False):
         mode = 'success' if kind=='success' else 'message'
         self.motion.start()
         def display():
             glyph = self.motion.success_mark() if kind=='success' else ('✗' if kind=='error' else '!')
             color = 'success' if kind=='success' else ('error' if kind=='error' else 'warning')
             return [('class:'+color,glyph)]
-        control = FormattedTextControl([('class:field-focus','❯ Lanjutkan' if kind=='success' else '❯ Kembali')],focusable=True,show_cursor=False)
+        action_label = action_label or ('Lanjutkan' if kind=='success' else 'Kembali')
+        control = FormattedTextControl(lambda:[('class:field-focus',
+            fit_line('❯ '+action_label,self._content_width()))],focusable=True,show_cursor=False)
         # Preserve purposeful line breaks (name, role, status) in success pages;
         # each authored line is width-limited rather than spilling outside the panel.
         def result_text():
@@ -378,7 +404,7 @@ class AuthWorkspace:
         ]),error=kind=='error',success=kind=='success')
         future = self._prepare(mode,title,body,control)
         if auto:
-            if self.motion.enabled:
+            if self.motion.enabled or auto_when_static:
                 async def advance():
                     await asyncio.sleep(SUCCESS_SECONDS)
                     if self.future is future:
@@ -418,20 +444,37 @@ class AuthWorkspace:
             await asyncio.gather(task,return_exceptions=True)
 
     async def busy(self,title,fn: Callable,*args):
-        """UI menunggu operasi sebenarnya; tidak membuat progres persentase palsu."""
+        """Avoid a loading flash for fast work; block input until actual completion."""
         self.motion.start()
+        self.mode='busy'
+        self.busy_visible=False
+        self.future=asyncio.get_running_loop().create_future()
+        pending=self.future
+        task=asyncio.create_task(asyncio.to_thread(fn,*args))
         def display():
-            return [('class:brand',fit_line(self.motion.spinner()+' '+safe_text(title), self._content_width())+'\n\n'),
-                    ('class:brand',self.motion.marquee()),('class:muted','\nMohon tunggu sebentar.')]
-        control=FormattedTextControl(display,focusable=True,show_cursor=False)
-        self._prepare('busy',title,self._center_form(HSplit([
-            self._bounded_text('MOHON TUNGGU','title'),
-            Window(char='─',style='class:rule',height=1),
-            Window(control,wrap_lines=False,align=WindowAlign.CENTER,dont_extend_height=True)
-        ])),control)
+            width=self._content_width()
+            hint='Masih diproses. Jangan ulangi tindakan.' if self.motion.elapsed()>=5 else 'Mohon tunggu sebentar.'
+            return [('class:brand',fit_line(self.motion.spinner()+' '+safe_text(title),width)+'\n\n'),
+                    ('class:brand',self.motion.marquee(min(15,width))),
+                    ('class:muted','\n'+bounded_lines(hint,width,2))]
         try:
-            return await asyncio.to_thread(fn,*args)
+            done,_=await asyncio.wait({task},timeout=BUSY_DELAY)
+            if not done:
+                control=FormattedTextControl(display,focusable=True,show_cursor=False)
+                self.busy_visible=True
+                self._prepare('busy',title,self._center_form(HSplit([
+                    self._bounded_text('MOHON TUNGGU','title'),
+                    Window(char='─',style='class:rule',height=1),
+                    Window(control,wrap_lines=False,align=WindowAlign.CENTER,dont_extend_height=True)
+                ])),control)
+                if not pending.done():
+                    pending.cancel()
+            return await task
         finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
+            self.busy_visible=False
             self.finish(None)
 
     def run(self, controller):
@@ -447,9 +490,9 @@ class AuthWorkspace:
         async def animate():
             previous = None
             while True:
-                if self.mode in ('intro','busy','success'):
+                if self.mode in ('intro','success') or (self.mode=='busy' and self.busy_visible):
                     frame = (self.mode,self.motion.logo(self._width()) if self.mode=='intro' else
-                             self.motion.spinner()+self.motion.marquee() if self.mode=='busy' else self.motion.success_mark())
+                             self.motion.spinner()+self.motion.marquee()+str(self.motion.elapsed()>=5) if self.mode=='busy' else self.motion.success_mark())
                     if frame != previous:
                         previous = frame
                         self.app.invalidate()

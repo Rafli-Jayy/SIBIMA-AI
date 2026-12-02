@@ -17,6 +17,7 @@ Fungsi yang direncanakan:
 import psycopg
 from psycopg.rows import dict_row
 from app.db import pool
+from app.realtime import commit_and_notify
 
 def buat_user(username: str, email: str, nama_lengkap: str, password_hash: str, role: str = "siswa"):
     """Menyimpan user baru dan tabel relasinya (students/tutors)."""
@@ -37,7 +38,7 @@ def buat_user(username: str, email: str, nama_lengkap: str, password_hash: str, 
                 elif role == 'tutor':
                     cur.execute("INSERT INTO tutors (user_id, role) VALUES (%s, %s);", (user_id, role))
                 
-                conn.commit()
+                commit_and_notify(conn)
                 return user_id
     except psycopg.IntegrityError:
         return None
@@ -75,21 +76,21 @@ def set_status(user_id: int, status: str):
     with pool.connection() as conn:
         with conn.cursor() as cur:
             cur.execute("UPDATE users SET status = %s WHERE id = %s;", (status, user_id))
-            conn.commit()
+            commit_and_notify(conn)
 
 def catat_gagal_login(user_id: int):
     """Menambah angka failed_attempts sebesar +1."""
     with pool.connection() as conn:
         with conn.cursor() as cur:
             cur.execute("UPDATE users SET failed_attempts = failed_attempts + 1 WHERE id = %s;", (user_id,))
-            conn.commit()
+            commit_and_notify(conn)
 
 def reset_gagal_login(user_id: int):
     """Mereset failed_attempts menjadi 0 dan memperbarui waktu last_login saat berhasil masuk."""
     with pool.connection() as conn:
         with conn.cursor() as cur:
             cur.execute("UPDATE users SET failed_attempts = 0, last_login = now() WHERE id = %s;", (user_id,))
-            conn.commit()
+            commit_and_notify(conn)
 
 def set_password(user_id: int, password_hash: str):
     """Memperbarui hash password pengguna."""
@@ -97,14 +98,14 @@ def set_password(user_id: int, password_hash: str):
         with conn.cursor() as cur:
             cur.execute("UPDATE users SET password_hash = %s, must_change_password = FALSE WHERE id = %s;", 
                         (password_hash, user_id))
-            conn.commit()
+            commit_and_notify(conn)
 
 def set_terverifikasi(user_id: int):
     """Menandai email_verified menjadi TRUE (Biasanya dilakukan setelah OTP)."""
     with pool.connection() as conn:
         with conn.cursor() as cur:
             cur.execute("UPDATE users SET email_verified = TRUE, status = 'menunggu_konfirmasi' WHERE id = %s;", (user_id,))
-            conn.commit()
+            commit_and_notify(conn)
 
 def set_persetujuan(user_id: int, approved_by: int, status: str, reject_reason: str = None):
     """Dieksekusi oleh admin untuk menyetujui atau menolak pendaftaran siswa/tutor."""
@@ -115,7 +116,7 @@ def set_persetujuan(user_id: int, approved_by: int, status: str, reject_reason: 
                 SET status = %s, approved_by = %s, approved_at = now(), reject_reason = %s
                 WHERE id = %s;
             """, (status, approved_by, reject_reason, user_id))
-            conn.commit()
+            commit_and_notify(conn)
 
 def catat_gagal_login(
     user_id: int,
@@ -142,7 +143,7 @@ def catat_gagal_login(
             )
 
             hasil = cur.fetchone()
-            conn.commit()
+            commit_and_notify(conn)
             return hasil
 
 
@@ -161,7 +162,7 @@ def reset_gagal_login(user_id: int):
                 """,
                 (user_id,),
             )
-            conn.commit()
+            commit_and_notify(conn)
 
 
 def reset_lock_kedaluwarsa(user_id: int):
@@ -179,4 +180,4 @@ def reset_lock_kedaluwarsa(user_id: int):
                 """,
                 (user_id,),
             )
-            conn.commit()
+            commit_and_notify(conn)

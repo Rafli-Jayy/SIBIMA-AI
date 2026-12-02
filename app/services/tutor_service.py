@@ -3,25 +3,14 @@
 import psycopg
 
 from app import session
+from app.services.session_access import active_or_none
 from app.repositories import tutor_repo, user_repo
 from app.services import auth_service
 from app.utils.academic_validation import teks_catatan
 
 
 def _tutor_aktif():
-    current = session.get_user()
-    if not current or current.get("role") != "tutor":
-        return None
-    tutor_id = current.get("id")
-    if type(tutor_id) is not int or tutor_id <= 0:
-        return None
-    try:
-        user = user_repo.cari_by_id(tutor_id)
-    except psycopg.Error:
-        return None
-    if not user or user.get("role") != "tutor" or user.get("status") != "aktif":
-        return None
-    return user
+    return active_or_none('tutor')
 
 
 def profil():

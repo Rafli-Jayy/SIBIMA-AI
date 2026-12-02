@@ -1,7 +1,9 @@
 """UI-007A: student dashboard/onboarding presentation, using existing services."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from . import live_refresh as live
+from app import session
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
@@ -27,6 +29,7 @@ STATUS = {
 
 class StudentWorkspace(ConfirmationWorkspace):
     """Same bounded workspace/key bindings as Admin, but a student identity."""
+    session_role='siswa'
     def _nav_height(self):
         # Include the separator before Logout, too.
         return min(len(self.choices)+int(any(k in ('back','logout') for k,_ in self.choices)),
@@ -338,14 +341,21 @@ def _name(user):
     return user.get('nama_lengkap') or user.get('username') or 'Siswa'
 
 
-def _loader(user,enrollments):
+def _loader(user,enrollments,*,refresh=False):
+    principal=session.get_user()
+    session.verify('siswa',expected_user=principal,expected_id=user['id'])
     from app.repositories import student_dashboard_repo
+    if refresh:
+        from app.repositories import enrollment_repo
+        enrollments=enrollment_repo.enrollment_siswa(user['id'])
     from app.services import student_service, engagement_service
-    return load_snapshot(user['id'],enrollments,
+    result=load_snapshot(user['id'],enrollments,
         stats=student_dashboard_repo.ringkasan_siswa,
         schedules=student_service.jadwal_saya,attendance=student_service.rekap_absensi,
-        grades=student_service.ringkasan_nilai,sync=engagement_service.sinkronisasi_notifikasi,
+        grades=student_service.ringkasan_nilai,sync=(lambda _:None) if refresh else engagement_service.sinkronisasi_notifikasi,
         unread=engagement_service.jumlah_notifikasi_belum_dibaca)
+    session.verify('siswa',expected_user=principal)
+    return result
 
 
 class StudentDashboardNavigator:
@@ -357,11 +367,24 @@ class StudentDashboardNavigator:
 
     async def choose(self,view,user,enrollments):
         snapshot=await view.busy('Memuat dashboard siswa...',self.load,user,enrollments)
-        choices=[(k,l if k!='notifikasi' or snapshot.unread is None else
-                  f'Notifikasi ({snapshot.unread} belum dibaca)' if snapshot.unread else l)
-                 for k,l in MENU]
-        action=await view.page('PUSAT AKTIVITAS BELAJAR',choices,
-            lambda w,b:dashboard_pages(snapshot,w,b,self.previous),default=self.focus)
+        previous=self.previous
+        current=snapshot
+        def build(data):
+            nonlocal current,previous
+            if data is not snapshot:
+                previous=current
+                current=data
+            choices=[(k,l if k!='notifikasi' or data.unread is None else
+                      f'Notifikasi ({data.unread} belum dibaca)' if data.unread else l)
+                     for k,l in MENU]
+            compare=previous
+            return choices,lambda w,b:dashboard_pages(data,w,b,compare)
+        async def refresh():
+            if self.load is _loader:
+                data=await live.read(_loader,user,enrollments,refresh=True)
+                return replace(data,sync_ok=snapshot.sync_ok)
+            return await live.read(self.load,user,enrollments)
+        action,snapshot=await live.page(view,'PUSAT AKTIVITAS BELAJAR',snapshot,build,refresh,default=self.focus)
         self.previous=snapshot
         if action=='refresh':
             self.focus=getattr(view,'refresh_focus',None) or self.focus
@@ -370,14 +393,25 @@ class StudentDashboardNavigator:
         return action
 
     def run(self,user,enrollments):
-        return StudentWorkspace(_name(user)).run(lambda view:self.choose(view,user,enrollments))
+        return StudentWorkspace(_name(user),protect_session=self.load is _loader).run(lambda view:self.choose(view,user,enrollments))
 
 
 def pilih_onboarding_siswa(user,enrollments):
-    return StudentWorkspace(_name(user)).run(lambda view:view.page(
-        'PENYELESAIAN PENDAFTARAN SISWA',
-        [('refresh','Periksa status persetujuan akun'),('logout','Logout')],
-        lambda w,b:onboarding_pages(enrollments,w,b),default='refresh'))
+    # The legacy controller still verifies account status and updates the session.
+    # Polling returns only a status flag and the pending user's own enrollment list.
+    def load():
+        from app.repositories import user_repo,enrollment_repo
+        actual=user_repo.cari_by_id(user['id'])
+        waiting=bool(actual and actual.get('role')=='siswa'
+                     and actual.get('status')=='menunggu_konfirmasi' and actual.get('email_verified'))
+        return waiting,enrollment_repo.enrollment_siswa(user['id']) if waiting else []
+    async def flow(view):
+        action,_=await live.page(view,'PENYELESAIAN PENDAFTARAN SISWA',(True,enrollments),
+            lambda data:([('refresh','Periksa status persetujuan akun'),('logout','Logout')],
+                lambda w,b:onboarding_pages(data[1],w,b)),
+            lambda:live.read(load),default='refresh',stop_when=lambda data:not data[0])
+        return action
+    return StudentWorkspace(_name(user),protect_session=True,allow_pending_student=True).run(flow)
 
 
 def tampilkan_status_akun(user,reason):

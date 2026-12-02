@@ -14,6 +14,7 @@ from app.ui.console import (
     sukses,
 )
 from app.ui.admin_workspace import AdminDashboardNavigator
+from app.ui.session_notice import show_logout, show_session_notice
 
 
 MENU_ADMIN = [
@@ -92,11 +93,10 @@ def jalankan():
     navigator = AdminDashboardNavigator(integrated_priority=True, integrated_data=True, integrated_academic=True, integrated_reporting=True)
     while True:
         if not session.punya_role("admin"):
-            peringatan("Akses dashboard ditolak. Silakan login sebagai admin.")
+            show_session_notice("AKSES DITOLAK","Silakan login sebagai Admin.")
             return
 
-        bersihkan_layar()
-        pengguna = session.get_user() or {}
+        pengguna = session.verify('admin')
         nama = pengguna.get("nama_lengkap") or pengguna.get("username") or "Admin"
 
         # UI-002: workspace selesai sebelum submenu lama atau AI dibuka.
@@ -107,8 +107,10 @@ def jalankan():
 
         if pilihan is None or pilihan == "logout":
             session.logout()
-            sukses("Logout berhasil. Sesi telah ditutup.")
+            show_logout()
             return
+
+        session.verify('admin')  # also enforced when realtime is disabled
 
         if pilihan == "laporan_komunikasi":
             from app.ui.admin_reporting import menu_laporan_komunikasi_admin
@@ -117,6 +119,7 @@ def jalankan():
                 continue
 
         if pilihan == "ai":
+            session.verify('admin')
             from app.services.ai_service import buka_ai
             buka_ai("admin")
             continue

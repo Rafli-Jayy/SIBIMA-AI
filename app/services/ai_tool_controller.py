@@ -165,7 +165,15 @@ class AIToolController:
                 raise PermissionError("Fungsi RAG tidak diaktifkan.")
             if not isinstance(arguments, dict) or set(arguments) != {"query"}:
                 raise ValueError("Pencarian RAG hanya menerima parameter query.")
-            return self.rag_tool.search(arguments["query"], role=self.role)
+            # RAG has no PostgreSQL data-query repository to revalidate the
+            # account for us. Check the live session before and after retrieval.
+            try:
+                session.verify(self.role, expected_user=current, expected_id=self.user_id)
+                result = self.rag_tool.search(arguments["query"], role=self.role)
+                session.verify(self.role, expected_user=current, expected_id=self.user_id)
+            except session.SessionError:
+                raise PermissionError("Sesi tidak lagi terverifikasi untuk pencarian knowledge.") from None
+            return result
         allowed = (ROLE_TO_TOOLS[self.role] + EXTRA_ROLE_TO_TOOLS[self.role] +
                    PATCH5C_ROLE_TO_TOOLS[self.role] + (HISTORY_TOOLS if self.role == "admin" else ()) +
                    (ROLE_DYNAMIC_NAMES[self.role],))

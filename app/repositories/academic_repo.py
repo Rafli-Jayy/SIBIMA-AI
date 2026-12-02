@@ -3,6 +3,7 @@
 from psycopg.rows import dict_row
 
 from app.db import pool
+from app.realtime import commit_and_notify
 
 
 def daftar_jadwal_tutor(tutor_id: int, *, aktif: bool | None = True):
@@ -234,7 +235,7 @@ def buka_pertemuan(tutor_id: int, schedule_id: int) -> dict:
             "INSERT INTO activity_logs (user_id, aksi, detail) VALUES (%s, 'PERTEMUAN_DIBUKA', %s);",
             (tutor_id, f"session_id={session_id}; schedule_id={schedule_id}; pertemuan_ke={nomor}"),
         )
-        conn.commit()
+        commit_and_notify(conn)
         return {"session_id": session_id, "pertemuan_ke": nomor, "tanggal": tanggal, "dibuat": True}
 
 
@@ -314,7 +315,7 @@ def selesaikan_pertemuan(tutor_id: int, session_id: int) -> dict:
             INSERT INTO activity_logs (user_id, aksi, detail)
             VALUES (%s, 'PERTEMUAN_DISELESAIKAN', %s);
         """, (tutor_id, f'session_id={session_id}; peserta={len(peserta)}'))
-        conn.commit()
+        commit_and_notify(conn)
         return {'sudah_selesai': False, 'jumlah_peserta': len(peserta)}
 
 
@@ -345,7 +346,7 @@ def batalkan_pertemuan(tutor_id: int, session_id: int, alasan: str) -> bool:
             INSERT INTO activity_logs (user_id, aksi, detail)
             VALUES (%s, 'PERTEMUAN_DIBATALKAN', %s);
         """, (tutor_id, f'session_id={session_id}; alasan={alasan[:100]}'))
-        conn.commit()
+        commit_and_notify(conn)
         return True
 
 def daftar_absensi_sesi(tutor_id: int, session_id: int):
@@ -512,7 +513,7 @@ def simpan_absensi(tutor_id: int, session_id: int, records: list[dict]) -> int:
             "INSERT INTO activity_logs (user_id, aksi, detail) VALUES (%s, 'ABSENSI_DISIMPAN', %s);",
             (tutor_id, f"session_id={session_id}; jumlah_siswa={len(records)}"),
         )
-        conn.commit()
+        commit_and_notify(conn)
     return len(records)
 
 
@@ -589,7 +590,7 @@ def tambah_nilai(tutor_id: int, program_id: int, student_id: int, *, jenis: str,
             "INSERT INTO activity_logs (user_id, aksi, detail) VALUES (%s, 'NILAI_DITAMBAHKAN', %s);",
             (tutor_id, f"grade_id={grade_id}; enrollment_id={enrollment['id']}; jenis={jenis}"),
         )
-        conn.commit()
+        commit_and_notify(conn)
         return grade_id
 
 
@@ -645,7 +646,7 @@ def ubah_nilai(tutor_id: int, grade_id: int, *, jenis: str, judul: str | None, n
             "INSERT INTO activity_logs (user_id, aksi, detail) VALUES (%s, 'NILAI_DIUBAH', %s);",
             (tutor_id, f"grade_id={grade_id}; jenis={jenis}"),
         )
-        conn.commit()
+        commit_and_notify(conn)
     return True
 
 
@@ -669,7 +670,7 @@ def simpan_catatan(tutor_id: int, session_id: int, *, topik: str | None, ringkas
             "INSERT INTO activity_logs (user_id, aksi, detail) VALUES (%s, 'CATATAN_MATERI_DISIMPAN', %s);",
             (tutor_id, f"session_id={session_id}"),
         )
-        conn.commit()
+        commit_and_notify(conn)
     return True
 
 

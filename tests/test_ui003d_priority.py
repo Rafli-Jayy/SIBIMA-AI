@@ -112,7 +112,8 @@ class KeyboardTests(unittest.TestCase):
         original=dict(DATA,tagihan_terlambat=1,tagihan_tunggakan=2)
         repo=SimpleNamespace(ringkasan_admin=lambda:original,jadwal_hari_ini_admin=lambda:[])
         with patch.dict(sys.modules,{'app.repositories':SimpleNamespace(admin_dashboard_repo=repo)}):
-            snapshot=load_snapshot()
+            with patch('app.session.verify'):
+                snapshot=load_snapshot()
         self.assertEqual(snapshot.summary['tagihan_terlambat'],2)
         self.assertEqual(original['tagihan_terlambat'],1)
 

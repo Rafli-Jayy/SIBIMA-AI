@@ -304,7 +304,16 @@ def jalankan():
             from app.ui import menu_tutor as dashboard
         else:
             from app.ui import menu_siswa as dashboard
-        dashboard.jalankan()
+        try:
+            dashboard.jalankan()
+        except session.SessionError as exc:
+            # A revoked or unverifiable session is not a successful logout.
+            session.logout()
+            from app.ui.session_notice import show_session_ended
+            show_session_ended(exc)
+        finally:
+            # Also clear stale sessions when a dashboard exits for other reasons.
+            session.logout()
 
 
 if __name__=='__main__':

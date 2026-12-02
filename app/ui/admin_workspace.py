@@ -22,6 +22,10 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
 from .admin_navigation import KELOMPOK_MENU
+from . import live_refresh as live
+from .auth_motion import AuthMotion
+from app import realtime, session
+from .session_gate import SessionGate
 
 
 # Same palette as auth/SIRASA. No dependency on a different UI layer.
@@ -184,8 +188,13 @@ class Snapshot:
         return '—' if raw is None else str(raw)
 
 
-def load_snapshot():
+_CURRENT_SESSION=object()
+
+
+def load_snapshot(*,expected_user=_CURRENT_SESSION):
     """Use exactly the existing read-only repository methods."""
+    principal=session.get_user() if expected_user is _CURRENT_SESSION else expected_user
+    session.verify('admin',expected_user=principal)
     from app.repositories import admin_dashboard_repo
     try:
         summary = admin_dashboard_repo.ringkasan_admin()
@@ -198,6 +207,7 @@ def load_snapshot():
         schedule = admin_dashboard_repo.jadwal_hari_ini_admin()
     except Exception:
         schedule = None
+    session.verify('admin',expected_user=principal)
     return Snapshot(summary,schedule)
 
 
@@ -483,8 +493,13 @@ class AdminDashboardWorkspace:
         self.integrated_academic=integrated_academic
         self.integrated_reporting=integrated_reporting
         self.load: Callable[[], Snapshot]=load
+        self._session_gate=None
         self.previous=previous
         self.snapshot=None
+        self.live_status=None
+        self.poll_busy=False
+        self.live_wake=None
+        self.realtime=None
         self.metrics_changed=set()
         self.highlight_until=0.
         self.loading=True
@@ -495,6 +510,8 @@ class AdminDashboardWorkspace:
         self.motion_enabled=(os.getenv('SIBIMA_NO_MOTION','').strip().lower()
                              not in ('1','true','yes')) if motion_enabled is None else motion_enabled
         self.started=monotonic()
+        self.motion=AuthMotion(enabled=self.motion_enabled)
+        self._animation_task=None
         self.control=FormattedTextControl(self._menu_text,focusable=True,show_cursor=False)
         kb=KeyBindings()
         ready=Condition(lambda: not self.loading)
@@ -518,13 +535,17 @@ class AdminDashboardWorkspace:
         @kb.add('r',filter=ready)
         @kb.add('R',filter=ready)
         def refresh(event):
+            if self.live_wake is not None:
+                self.live_wake.set()
+                return
+            if self.poll_busy:return
             self.previous=self.snapshot
             self.loading=True
             self.started=monotonic()
+            self.motion.start()
             self.page_index=0
             event.app.create_background_task(self._fetch())
-            if self.motion_enabled:
-                event.app.create_background_task(self._animate())
+            self._ensure_animation()
 
         @kb.add('enter',filter=ready)
         def enter(event):
@@ -626,7 +647,7 @@ class AdminDashboardWorkspace:
         if self.loading:
             if not budget:
                 return [[]]
-            spin=SPINNER[int((monotonic()-self.started)/.1)%len(SPINNER)] if self.motion_enabled else '…'
+            spin=self.motion.spinner()
             return [[line(spin+' Memuat ringkasan Admin...',self._width(),'number','center')]]
         active=self.metrics_changed if self.motion_enabled and monotonic()<self.highlight_until else set()
         renderer=priority_pages if self.group==0 else info_pages
@@ -675,25 +696,77 @@ class AdminDashboardWorkspace:
             text=('PgUp/PgDn Baca | ' if len(self._pages())>1 else '')+'↑ ↓ Pilih | Enter | R Muat ulang | Esc Kembali'
         else:
             text=('PgUp/PgDn Baca | ' if len(self._pages())>1 else '')+'↑ ↓ Pilih | Enter Buka | R Muat ulang | Esc Logout'
+        if not self.loading and self.live_status:
+            text=live.footer_hint(self.live_status,self._size().columns)
         if get_cwidth(text)>self._size().columns:
             text=('PgUp/Dn | ' if len(self._pages())>1 else '')+'↑ ↓ | Enter | Esc'
-        return [('class:muted',clip(text,self._size().columns))]
+        return [('class:warning' if self.live_status and self.live_status.startswith('Data ') else 'class:muted',clip(text,self._size().columns))]
 
     def _back(self):
         self.group=None
         self.index=self.home_index
         self.page_index=0
 
+    def _read_snapshot(self):
+        if self._session_gate is not None:
+            return load_snapshot(expected_user=self._session_gate.user)
+        return self.load()
+
     async def _fetch(self):
         try:
-            loaded=await asyncio.to_thread(self.load)
+            loaded=await asyncio.to_thread(self._read_snapshot)
             self.snapshot=loaded if isinstance(loaded,Snapshot) else Snapshot(None,None)
+        except session.SessionError as exc:
+            self._end_session(exc)
+            return
         except Exception:
             self.snapshot=Snapshot(None,None)
         self.metrics_changed=changed_metrics(self.previous,self.snapshot)
         self.highlight_until=monotonic()+1.2
         self.loading=False
+        if live.enabled():
+            self.live_status=(live.status(self.realtime) if self.snapshot.summary is not None and self.snapshot.schedule is not None
+                              else 'Data belum lengkap')
         self.app.invalidate()
+
+    async def _live(self):
+        # Start after the initial fetch; manual refresh and periodic refresh never overlap.
+        async def load():
+            if self.loading:return None
+            self.poll_busy=True
+            try:
+                return await asyncio.to_thread(self._read_snapshot)
+            finally:self.poll_busy=False
+        def apply(data):
+            if data is None:return
+            if not isinstance(data,Snapshot) or data.summary is None or data.schedule is None:
+                raise live.Unavailable()
+            previous=self.snapshot
+            self.snapshot=data
+            self.live_status=live.status(self.realtime)
+            if data!=previous:
+                self.metrics_changed=changed_metrics(previous,data)
+                self.highlight_until=monotonic()+1.2
+                self.page_index=min(self.page_index,len(self._pages())-1)
+                self._ensure_animation()
+            self.app.invalidate()
+        def fail(exc):
+            if isinstance(exc,session.SessionError):
+                self._end_session(exc)
+                return
+            self.live_status='Data lama · koneksi tertunda'
+            self.app.invalidate()
+        await live.poll(load,apply,fail,lambda: True,wake=self.live_wake)
+
+    def _end_session(self,exc):
+        self.snapshot=Snapshot(None,None)
+        self.previous=None
+        if self.app.is_running and not self.app.is_done:
+            self.app.exit(exception=exc)
+
+    def _ensure_animation(self):
+        if self.motion_enabled and (self._animation_task is None or self._animation_task.done()):
+            self._animation_task=self.app.create_background_task(self._animate())
 
     async def _animate(self):
         while self.loading or monotonic()<self.highlight_until:
@@ -703,9 +776,17 @@ class AdminDashboardWorkspace:
 
     def run(self):
         def start():
+            if self.load is load_snapshot:
+                self._session_gate=SessionGate('admin')
+                self.app.create_background_task(self._session_gate.watch(
+                    busy=lambda:self.loading or self.poll_busy,end=self._end_session))
             self.app.create_background_task(self._fetch())
-            if self.motion_enabled:
-                self.app.create_background_task(self._animate())
+            if live.enabled():
+                self.realtime=realtime.ChangeSignal()
+                self.live_wake=self.realtime.wake
+                self.app.create_background_task(realtime.listen_changes(self.realtime))
+                self.app.create_background_task(self._live())
+            self._ensure_animation()
         return self.app.run(pre_run=start)
 
 

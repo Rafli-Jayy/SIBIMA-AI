@@ -19,6 +19,7 @@ from psycopg.rows import dict_row
 from app.utils import security
 
 from app.db import pool
+from app.realtime import commit_and_notify
 
 
 def simpan_otp(
@@ -248,5 +249,5 @@ def reset_password_dengan_otp(
                      AND used_at IS NULL;""",
                 (user_id,),
             )
-            conn.commit()
+            commit_and_notify(conn)
             return True, "Password berhasil diatur ulang. Silakan login kembali."
